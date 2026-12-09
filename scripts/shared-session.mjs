@@ -17,6 +17,7 @@ const keyFile = pid => join(dir, pid + '.key');
 const sign = (key, label, challenge) => createHmac('sha256', key).update(label).update(challenge).digest();
 const nonceSize = 32;
 const deniedCodes = new Set(['EACCES','EPERM','EROFS','ERR_ACCESS_DENIED']);
+const closedPipe = () => Object.assign(new Error('本机 MCP 连接已关闭'),{code:'EPIPE'});
 function permissionError(code, resource) {
   if (!deniedCodes.has(code)) return null;
   const target = {
@@ -34,13 +35,13 @@ async function take(socket, size) {
   for (;;) {
     const data = socket.read(size);
     if (data) return data;
-    if (socket.destroyed || socket.readableEnded) throw new Error('本机 MCP 连接已关闭');
+    if (socket.destroyed || socket.readableEnded) throw closedPipe();
     await new Promise((resolve, reject) => {
       function cleanup() {
         socket.off('readable', ready); socket.off('close', ended); socket.off('end', ended); socket.off('error', failed);
       }
       function ready() { cleanup(); resolve(); }
-      function ended() { failed(new Error('本机 MCP 连接已关闭')); }
+      function ended() { failed(closedPipe()); }
       function failed(err) { cleanup(); reject(err); }
       socket.once('readable', ready).once('close', ended).once('end', ended).once('error', failed);
     });
@@ -61,34 +62,57 @@ async function attach() {
   } catch (error) { socket.destroy(); throw error; }
 }
 
-export async function connectHost() {
+export async function connectExistingHost() {
   try { return await attach(); }
-  catch (error) { if (!['ENOENT','ECONNREFUSED','EPIPE'].includes(error.code)) throw error; }
-  const child = spawn(process.execPath, [fileURLToPath(new URL('./stdio.mjs', import.meta.url)), '--host'], {
-    detached:true, windowsHide:true, stdio:['ignore','ignore','ignore','ipc'],
-  });
-  let startupError;
-  child.on('message', message => {
-    if (message?.type === 'startup-denied') startupError = permissionError(message.code, message.resource);
-  });
+  catch (error) {
+    if (['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+export async function connectHost() {
+  let child, gate, startupError;
   try {
-    await once(child, 'spawn').catch(error => { throw permissionError(error.code, 'spawn') || error; });
-    child.unref();
     for (let i=0; i<80; i++) {
-      await delay(75);
       if (startupError) throw startupError;
-      try { return await attach(); }
-      catch (error) { if (!['ENOENT','ECONNREFUSED','EPIPE'].includes(error.code)) throw error; }
+      const existing=await connectExistingHost();
+      if (existing) return existing;
+      if (!child) {
+        if (process.platform==='win32') {
+          // The OS releases this startup election if the elected pair command stops.
+          gate=createServer(socket=>socket.destroy());
+          gate.listen({path:pipe+'-start',exclusive:true});
+          try { await once(gate,'listening'); }
+          catch(error) {
+            if (error.code!=='EADDRINUSE') throw permissionError(error.code,'pipe') || error;
+            gate=null;
+            await delay(75);
+            continue;
+          }
+          const winner=await connectExistingHost();
+          if (winner) return winner;
+        }
+        child=spawn(process.execPath,[fileURLToPath(new URL('./stdio.mjs',import.meta.url)),'--host'],{
+          detached:true,windowsHide:true,stdio:['ignore','ignore','ignore','ipc'],
+        });
+        child.on('message',message=>{
+          if (message?.type==='startup-denied') startupError=permissionError(message.code,message.resource);
+        });
+        await once(child,'spawn').catch(error=>{ throw permissionError(error.code,'spawn') || error; });
+        child.unref();
+      }
+      await delay(75);
     }
     throw Error('本机 MCP 服务未能启动');
   } finally {
-    if (child.connected) child.disconnect();
+    if (child?.connected) child.disconnect();
+    if (gate?.listening) gate.close();
   }
 }
 
 // Only a process in this user's profile and installation can complete the handshake.
 // This temporary IPC key never enters a browser or carries Site credentials.
-export async function hostSessions(serve, status, {graceMs=90000,signal,onListening}={}) {
+export async function hostSessions(serve, holdsPage, {graceMs=90000,signal,onListening}={}) {
   const key = randomBytes(32), file = keyFile(process.pid);
   try {
     await mkdir(dir,{recursive:true,mode:0o700});
@@ -126,7 +150,7 @@ export async function hostSessions(serve, status, {graceMs=90000,signal,onListen
     throw permissionError(error.code, 'pipe') || error;
   }
   const idle = setInterval(() => {
-    if (clients.size || status().connected) lastClient = Date.now();
+    if (clients.size || holdsPage()) lastClient = Date.now();
     else if (Date.now()-lastClient >= graceMs) server.close();
   }, Math.min(graceMs,10000));
   const stop = () => { for(const socket of clients) socket.destroy(); server.close(); };

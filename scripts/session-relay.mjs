@@ -3,15 +3,16 @@ import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
-export const CLIENT_VERSION = '0.6.1';
+export const CLIENT_VERSION = '0.6.2';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
 export const MAX_CATALOG_BYTES = 1024 * 1024;
 const MAX_RESULT = 8 * 1024 * 1024;
 const CONNECTION_TTL = 45000;
+const PAGE_RETENTION = 24 * 60 * 60 * 1000;
 const fail = (message, code = -32001) => Object.assign(new Error(message), {code});
 function callTimeout(queued) {
-  const message = queued ? '连接页未在时限内领取请求，操作未执行。请将原页切回前台，再用当前 MCP 调用 polaris_source_status。原连接仍失联时会打开新的配对页。' :
+  const message = queued ? '原连接页未领取请求。请切回该页后重试。如果已经关闭该页，请明确要求 Agent 重新打开连接页。' :
     '请求已发给连接页，未在时限内收到结果。写操作的结果待确认，请先回读对应记录。';
   return Object.assign(fail(message, -32004), {connectionStage:queued ? 'waiting_for_poll' : 'waiting_for_result'});
 }
@@ -56,7 +57,9 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
   const discovery = new Set();
   let lastSeen = 0;
   let missedPoll = false;
+  let pageOpened = false;
   let openedAt = 0;
+  let lastReopen = null;
   let closing = false;
   let closed;
   let acknowledgeExit;
@@ -64,11 +67,13 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
   let catalogNames = new Set(tools.map(tool => tool.name));
   let expiry;
   const connected = () => identity !== null && now() - lastSeen < CONNECTION_TTL;
-  const prompt = async () => {
-    if (discovery.size || (openedAt && now() - openedAt < 30000)) return;
+  const prompt = async reopen => {
+    if (pageOpened && (!reopen || (lastReopen !== null && now() - lastReopen < 30000))) return;
+    if (reopen) lastReopen = now();
+    pageOpened = true;
     openedAt = now();
     try { await open(connectUrl); }
-    catch { openedAt = 0; throw fail('无法打开浏览器连接页。请检查本机默认浏览器设置后重试。'); }
+    catch { pageOpened = false; lastReopen = null; throw fail('无法打开浏览器连接页。请检查本机默认浏览器设置后重试。'); }
   };
   const replaceCatalog = next => {
     if (JSON.stringify(catalog) === JSON.stringify(next)) return;
@@ -79,7 +84,8 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
   const disconnect = message => {
     identity = null;
     pairingId = null;
-    openedAt = 0;
+    pageOpened = false;
+    lastReopen = null;
     lastSeen = 0;
     missedPoll = false;
     clearTimeout(expiry);
@@ -139,7 +145,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
             (subject !== null && (typeof subject !== 'string' || subject.length > 512))) return send(400, {error: 'Site 账号信息无效'});
         if (!Array.isArray(next) || next.some(t => !t || typeof t.name !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(t.name) || t.inputSchema?.type !== 'object')) return send(400, {error: '云端工具目录不符'});
         const names = new Set(next.map(t => t.name));
-        if (names.size !== next.length || !tools.every(t => names.has(t.name))) return send(400, {error: '云端工具目录不符'});
+        if (names.size !== next.length || !names.has('polaris_source_status')) return send(400, {error: '云端工具目录不符'});
         if (identity && (identity.email !== email || identity.subject !== subject)) return send(409, {error: '当前连接属于另一个账号，请先断开连接'});
         if (body.resume_id !== undefined && (!pairingId || body.resume_id !== pairingId))
           return send(409, {error: '原配对已结束，请重新连接'});
@@ -211,12 +217,19 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     port,
     connectUrl,
     get tools() { return catalog; },
-    status() { return {connected: connected(), identity, pending: pending.size}; },
-    async discover(signal, repair = false) {
-      if (repair && identity && !connected()) disconnect('已请求重新打开 Site 配对页');
-      if (identity) return catalog;
-      await prompt();
-      if (identity) return catalog;
+    holdsPage() { return connected() || ((pageOpened || pairingId !== null) && now()-Math.max(lastSeen,openedAt)<PAGE_RETENTION); },
+    status() { return {connected: connected(), identity, pending: pending.size, missedPoll}; },
+    async discover(signal, reopen = false) {
+      signal?.throwIfAborted();
+      if (connected() && !(reopen && missedPoll)) return catalog;
+      if (reopen && identity) {
+        if (pending.size) throw fail('有调用正在等待原连接页。请等调用返回后再重新打开。');
+        disconnect('已按要求重新打开连接页');
+      }
+      // Passive calls never reach here. An ordinary pair keeps waiting for its
+      // original page even when the command is retried after its own timeout.
+      if (!identity || reopen) await prompt(reopen);
+      if (connected()) return catalog;
       signal?.throwIfAborted();
       return new Promise((resolve, reject) => {
         const finish = fn => value => {
@@ -227,7 +240,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         };
         const waiter = {resolve:finish(resolve), reject:finish(reject)};
         const abort = () => waiter.reject(fail('客户端已结束'));
-        const timer = setTimeout(() => waiter.reject(fail('等待配对超时。请完成浏览器配对后重新读取工具目录。')), 120000);
+        const timer = setTimeout(() => waiter.reject(fail('等待原连接页超时。请切回该页完成连接。原页已关闭时，可明确要求 Agent 重新打开。')), 120000);
         discovery.add(waiter);
         signal?.addEventListener('abort', abort, {once:true});
       });
@@ -237,12 +250,11 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       signal?.throwIfAborted();
       if (rpc?.method !== 'tools/call' || typeof rpc.params?.name !== 'string') throw fail('工具调用无效', -32602);
       if (Buffer.byteLength(JSON.stringify(rpc)) > MAX_RPC_BYTES) throw fail('调用参数过大', -32602);
-      if (missedPoll && pairingId && !connected() && !pending.size && rpc.params.name === 'polaris_source_status') {
-        disconnect('原连接页已失联，正在重新配对');
-      }
+      if (missedPoll && pairingId && !connected()) throw callTimeout(true);
       if (!connected() && !pairingId) {
-        await prompt();
-        throw fail('请在已打开的 Polaris 连接页，用获 Site 授权的账号登录并点击“连接本机 Agent”。完成后重试，使用期间保留连接页。');
+        const message = pageOpened ? '已有 Polaris 连接页。请回到原页，点击“连接本机 Agent”并保留该页。' :
+          '请在当前用户的本机终端运行插件的 pair 命令，在 Polaris 页面点击“连接本机 Agent”。';
+        throw Object.assign(fail(message),{pairingState:pageOpened ? 'awaiting_consent' : 'unpaired'});
       }
       if (!catalogNames.has(rpc.params.name)) throw fail('当前账号的工具目录中没有该工具', -32602);
       if (pending.size >= 4) throw fail('当前调用较多，请等待已有调用完成后重试', -32003);

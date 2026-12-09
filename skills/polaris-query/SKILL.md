@@ -9,9 +9,9 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 插件通过本机 stdio 和浏览器中已获授权的 Site 账号调用云端 MCP。Site 提供业务工具、数据和匹配规则，逐次检查权限。站点发布业务更新后，重新读取当前工具目录和云端指南即可。
 
-首次从当前 Codex 已注册的插件调用 `polaris_source_status`。请用户在插件打开的站点页面点击“连接本机 Agent”，按提示允许访问本机网络并保留此页。读取 guide，再查询一条可见业务记录。
+首次从当前注册的插件调用 `polaris_source_status`。若返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。请用户在该页点击“连接本机 Agent”并保留页面。命令读回来源快照后，在原聊天读取 guide 和一笔可见业务记录。等待同一配对操作完成，避免并行重试安装或配对。
 
-重启后把原配对页切回前台。若报告 `waiting_for_poll`，在同一注册插件再读 `polaris_source_status`，原页仍失联时插件会发起配对。若报告 `waiting_for_result`，写入结果待核，应先回读后再决定是否重试。旧版仍超时时可用当前注册的实际安装路径运行 `node polaris.mjs pair`。遇到权限错误时区分 Windows 命名管道与运行目录，报告错误码并按设备策略处理。主动断开或切换账号后重新配对。
+若看到 `awaiting_consent` 或 `waiting_for_poll`，请用户将原页切回前台，再从同一插件读来源状态。仅当用户确认原页已关闭并要求重开时，在同一安装目录执行一次 `node polaris.mjs pair --reopen`。若报告 `waiting_for_result`，先回读原记录确认写入结果。遇到 Windows 权限错误请报告具体资源和错误码。首次发现的三个只读入口可以用于来源、指南和 Offer 实读。用户需要其他授权工具且旧聊天缓存了这三个入口时，请在保留配对页的情况下开新聊天。
 
 首次使用先调用 `polaris_catalog(section="guide")`，按返回的 `agent_guide` 选择查询流程和问题范例；不要求用户知道内部字段或工具名。已缓存定义时核对版本，规则从当前云端获取。仅需要原始 OWL 或形式定义时，再读 `section="semantics"` 或 `format="turtle"`。
 

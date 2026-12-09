@@ -15,11 +15,11 @@ codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json
 codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
 ```
 
-确认返回的插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.1` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。首次按提示点击「连接本机 Agent」并保留该页。同一账号的页面从后台恢复或网络恢复后，将自动续连。手动断开、关闭连接页或切换账号后需要重新配对。
+确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.2` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
 
-在新聊天用已启用的 `@polaris ontology MCP` 调用 `polaris_source_status`，按插件打开的页面配对，再读取 `polaris_catalog(section="guide")` 和一条有权限的业务记录。成功后回复用户「Windows MCP 更新成功」，附实际加载的版本、可见工具数和已读取的记录单号。
+Agent 先用原插件调用 `polaris_source_status`。首次连接如返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。用户在打开的 Polaris 页面点击「连接本机 Agent」并保留该页。配对命令读回云端来源快照后才报告成功。Agent 随后在原聊天读取 `polaris_catalog(section="guide")` 和一笔可见记录，回复实际版本、配对回报的授权工具数和记录单号。
 
-若重启后提示连接中断，先将原页切回前台，从同一插件再调用 `polaris_source_status`。从 v0.6.1 起，若原页未领取上次请求且已失联，插件会打开新的配对页，确认后再查询。请求已发出却未收到结果时，先核对原记录再决定是否重试写入。旧版仍超时时，从当前注册的实际安装目录运行 `node polaris.mjs pair`。若设备策略阻止访问 Windows 命名管道或运行目录，请按错误码核对该项权限。
+打开聊天、探测工具和重试查询都不会打开浏览器。多个聊天共用配对页。提示等待或恢复时，请切回原页，再读来源状态。重复运行 `pair` 会复用活动连接或等待已经打开的页面。用户确认原页已关闭并要求重开时，Agent 才从同一安装目录运行 `node polaris.mjs pair --reopen`。写入已发出却未收到结果时，先回读原记录。若设备策略限制 Windows 命名管道或运行目录，请按返回的错误码核对权限。
 
 ## 从 Git 进入
 
@@ -33,9 +33,9 @@ node polaris.mjs install
 
 ## 客户端调用
 
-- Codex 使用上面安装的 Git 插件。在聊天里选中 **polaris ontology MCP**，由该插件打开配对页。
+- Codex 使用上面安装的 Git 插件，在聊天里选中 **polaris ontology MCP**。
 - Claude Code、WorkBuddy 等独立 stdio 客户端首次接入时，在检出目录运行 `node polaris.mjs pair`，在浏览器确认账号并保留连接页。按 `node polaris.mjs config` 输出的路径注册服务。空闲或短暂断网后，页面恢复时会自动核对原账号。主动断开或换账号后重新配对。
-- 在原聊天读取 `polaris_source_status`、`polaris_catalog(section="guide")`，再查一条当前账号可见的业务记录。首次列出的工具数量应与该账号在站点看到的目录一致。
+- 未配对时，Windows 客户端可发现来源、指南和查询三个只读入口。配对后的完整目录由 Site 账号权限决定。若聊天缓存了首次目录，在原聊天仍可实读来源、指南和 Offer。需要其他工具时，在保持配对页打开的情况下开新聊天。
 - 通过 Windows Git 插件接入的 Codex 用户按上面的插件升级步骤更新，原有插件 ID 和输入框中的显示名继续可用。
 
 ## 维护

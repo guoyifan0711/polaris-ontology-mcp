@@ -4,15 +4,18 @@ import {resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {createSessionRelay, MAX_RPC_BYTES, CLIENT_VERSION} from './session-relay.mjs';
 import {connectHost, hostSessions} from './shared-session.mjs';
+import {windowsClient} from './windows-client.mjs';
 
 const versions = ['2026-07-28','2025-11-25','2025-06-18','2024-11-05'];
 const errorReply = (id, code, message) => ({jsonrpc:'2.0',id,error:{code,message}});
 
-function serveClient(socket, relay, listeners) {
+function serveClient(inputStream, output, session, listeners) {
   const lifetime = new AbortController();
-  const send = value => { if (!socket.destroyed) socket.write(JSON.stringify(value) + '\n'); };
+  const send = value => { if (!output.destroyed && !lifetime.signal.aborted) output.write(JSON.stringify(value) + '\n'); };
   const changed = () => send({jsonrpc:'2.0',method:'notifications/tools/list_changed'});
-  socket.once('close', () => { lifetime.abort(); listeners.delete(changed); });
+  const end = () => { lifetime.abort(); listeners.delete(changed); };
+  inputStream.once('end',end);
+  inputStream.once('close',end);
   async function handle(line) {
     let input;
     try { input = JSON.parse(line); }
@@ -29,21 +32,21 @@ function serveClient(socket, relay, listeners) {
         protocolVersion:versions.includes(input.params?.protocolVersion) ? input.params.protocolVersion : '2025-11-25',
         capabilities:{tools:{listChanged:true}},
         serverInfo:{name:'polaris ontology',version:CLIENT_VERSION},
-        instructions:'首次发现工具时，在浏览器用获授权的 Sites 账号点击“连接本机 Agent”。保留连接页，短暂中断可自动恢复。先调用 polaris_source_status，再读 polaris_catalog(section="guide")。写入前核对当前版本并在写入后回读。申请删除只能提供 confirmation_url，由有权限的人亲自在网页确认删除。',
+        instructions:'先调用 polaris_source_status。若返回 pair_command，请 Agent 在当前用户的本机终端执行一次，请用户在浏览器确认并保留连接页。成功后在原聊天读取来源状态、polaris_catalog(section="guide") 和一条可见记录。写入前核对版本并在写入后回读。申请删除只能提供 confirmation_url，由有权限的人亲自在网页确认删除。',
       });
     } else if (input.method === 'ping') result({});
     else if (input.method === 'tools/list') {
       const repair = input.params?._meta?.polarisPair === true;
-      const alreadyConnected = repair && relay.status().connected;
       try {
-        const tools = await relay.discover(lifetime.signal,repair);
-        result(repair ? {tools,_meta:{polarisPair:alreadyConnected ? 'existing' : 'confirmed'}} : {tools});
+        result(await session.list(lifetime.signal,repair,input.params?._meta?.polarisReopen === true));
       }
       catch (error) { send(errorReply(input.id, error.code || -32001, error.message)); }
     } else if (input.method === 'tools/call') {
-      try { send(await relay.call(input,lifetime.signal)); }
+      try { send(await session.call(input,lifetime.signal)); }
       catch (error) {
         const detail = {error:error.message,connection_required:error.code===-32001};
+        if (error.pairCommand) detail.pair_command=error.pairCommand;
+        if (error.pairingState) detail.pairing_state=error.pairingState;
         if (error.connectionStage) {
           detail.code=error.code;
           detail.connection_stage=error.connectionStage;
@@ -56,8 +59,8 @@ function serveClient(socket, relay, listeners) {
   }
 
   let buffer = '', dropping = false;
-  socket.setEncoding('utf8');
-  socket.on('data', chunk => {
+  inputStream.setEncoding('utf8');
+  inputStream.on('data', chunk => {
     for (const part of chunk.split(/(?<=\n)/)) {
       if (!dropping) buffer += part;
       if (Buffer.byteLength(buffer) > MAX_RPC_BYTES) { dropping = true; buffer = ''; }
@@ -68,37 +71,72 @@ function serveClient(socket, relay, listeners) {
       }
     }
   });
+  return lifetime.signal;
 }
 
 export async function startHost(options={}, lifecycle) {
   const {tools} = JSON.parse(await readFile(new URL('../tool-catalog.json',import.meta.url),'utf8'));
   const listeners = new Set();
   const relay = await createSessionRelay({tools,...options,onToolsChanged:() => { for (const notify of listeners) notify(); }});
-  try { await hostSessions(socket => serveClient(socket,relay,listeners),relay.status,lifecycle); }
+  const session = {
+    async list(signal,repair,reopen) {
+      if (!repair) return {tools:relay.tools};
+      const state=relay.status();
+      const existing=state.connected && !(reopen && state.missedPoll);
+      const tools=await relay.discover(signal,reopen);
+      return {tools,_meta:{polarisPair:existing ? 'existing' : 'confirmed'}};
+    },
+    call:relay.call,
+  };
+  try { await hostSessions(socket => serveClient(socket,socket,session,listeners),relay.holdsPage,lifecycle); }
   finally { await relay.close(); }
 }
 
 export async function serveStdio() {
+  if (process.platform === 'win32') {
+    const {tools} = JSON.parse(await readFile(new URL('../tool-catalog.json',import.meta.url),'utf8'));
+    const listeners = new Set();
+    const client = windowsClient(tools,() => { for (const notify of listeners) notify(); });
+    const signal = serveClient(process.stdin,process.stdout,client,listeners);
+    signal.addEventListener('abort',client.close,{once:true});
+    return;
+  }
   const socket = await connectHost();
   socket.on('error', error => { console.error(error.message); process.exitCode=1; });
   socket.once('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); });
   process.stdin.pipe(socket).pipe(process.stdout);
 }
 
-export async function pair() {
+export async function pair(reopen=false) {
   const socket = await connectHost();
   const lines = createInterface({input:socket});
+  let discovered;
+  let retriedAfterMissedPoll=false;
+  const requestPair=()=>socket.write(JSON.stringify({jsonrpc:'2.0',id:'pair',method:'tools/list',params:{_meta:{polarisPair:true,polarisReopen:reopen}}})+'\n');
   try {
     console.error('请在 Polaris 浏览器连接页确认当前账号，然后保留该页。');
-    socket.write(JSON.stringify({jsonrpc:'2.0',id:'pair',method:'tools/list',params:{_meta:{polarisPair:true}}})+'\n');
+    requestPair();
     for await (const line of lines) {
       const reply = JSON.parse(line);
-      if (reply.id !== 'pair') continue;
-      if (reply.error) throw Error(reply.error.message);
-      if (reply.result._meta?.polarisPair === 'existing') console.log('已复用当前活动连接。');
-      if (reply.result._meta?.polarisPair === 'confirmed') console.log('本次已收到连接页的配对确认。');
-      console.log('已读取当前账号的 '+reply.result.tools.length+' 个工具。');
-      return;
+      if (reply.id === 'pair') {
+        if (reply.error) throw Error(reply.error.message);
+        discovered=reply.result;
+        socket.write(JSON.stringify({jsonrpc:'2.0',id:'proof',method:'tools/call',params:{name:'polaris_source_status',arguments:{}}})+'\n');
+      } else if (reply.id === 'proof') {
+        if (reopen && !retriedAfterMissedPoll && discovered?._meta?.polarisPair==='existing' &&
+            reply.result?.structuredContent?.connection_stage==='waiting_for_poll') {
+          // A recently closed tab can still have a fresh heartbeat. Only an
+          // explicit reopen may replace it after a source read went unclaimed.
+          retriedAfterMissedPoll=true;
+          requestPair();
+          continue;
+        }
+        if (reply.error || reply.result?.isError || !reply.result?.structuredContent?.source_snapshot)
+          throw Error(reply.error?.message || reply.result?.structuredContent?.error || '配对页尚未成功转发来源查询。');
+        console.log(discovered._meta?.polarisPair === 'existing' ? '已复用当前活动连接。' : '本次已收到连接页的配对确认。');
+        console.log('已通过配对页读回来源快照，已读取当前账号的 '+discovered.tools.length+' 个工具。');
+        return;
+      }
     }
     throw Error('本机 MCP 连接已结束');
   } finally { lines.close(); socket.destroy(); }

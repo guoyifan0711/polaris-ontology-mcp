@@ -1,9 +1,9 @@
 {
-  "source": "Public bootstrap tool; authorized tools and schemas are loaded from the Site.",
+  "source": "Public read-only bootstrap schemas for clients that cache the first tools/list. The paired Site authorizes and validates every call.",
   "tools": [
     {
       "name": "polaris_source_status",
-      "description": "首次调用打开 Polaris 浏览器连接页。连接后读取当前账号的云端来源和工具目录。",
+      "description": "读取当前账号的云端来源。首次连接如返回 pair_command，请 Agent 用本机终端运行该命令，请用户在打开的页面确认，随后重试。",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -15,6 +15,18 @@
         "idempotentHint": true,
         "openWorldHint": false
       }
+    },
+    {
+      "name": "polaris_catalog",
+      "description": "读取当前账号的 Polaris 云端指南。首次使用传 section=guide。",
+      "inputSchema": {"type":"object","properties":{"section":{"type":"string"},"format":{"type":"string"}},"additionalProperties":true},
+      "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+    },
+    {
+      "name": "polaris_query",
+      "description": "按云端指南查询当前账号有权读取的对象。首次验证可传 object_type=Offer、page_size=1。",
+      "inputSchema": {"type":"object","properties":{"object_type":{"type":"string"},"identifiers":{"type":"array","items":{"type":["string","integer"]}},"page_size":{"type":"integer"},"response_mode":{"type":"string"}},"required":["object_type"],"additionalProperties":true},
+      "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
     }
   ]
 }

@@ -36,11 +36,17 @@ try {
   assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
   await assert.rejects(relay.call(rpc(1)), /连接本机 Agent/);
   await assert.rejects(relay.call(rpc(2)), /连接本机 Agent/);
+  assert.equal(opened,0);
+  const pairAttempts=[relay.discover(),relay.discover()];
+  clock+=3*60_000;
+  pairAttempts.push(relay.discover());
+  await assert.rejects(relay.call(rpc(2)),error=>error.pairingState==='awaiting_consent');
   assert.equal(opened, 1);
   assert.equal((await call('/ready', {...viewer, tools: []})).status, 400);
   assert.equal((await call('/ready', {email:viewer.email,subject:viewer.subject,tools:cloudTools})).status, 400);
   assert.equal((await call('/ready', {...viewer, tools: [...cloudTools, cloudTools[0]]})).status, 400);
   assert.equal((await call('/ready', {...viewer, tools: cloudTools})).status, 200);
+  for (const result of await Promise.all(pairAttempts)) assert.deepEqual(result,cloudTools);
   assert.equal(schemaUpdates, 1);
   assert.deepEqual(relay.tools, cloudTools);
   assert.equal(relay.status().connected, true);
@@ -82,7 +88,7 @@ try {
   assert.ok(relay.tools.some(tool=>tool.name==='polaris_access_config'));
   assert.equal((await call('/ready',{...owner,tools:cloudTools})).status,200);
   await assert.rejects(relay.call({...rpc(51), params:{name:'polaris_access_config'}}),/工具目录中没有/);
-  await assert.rejects(relay.call(rpc(6)), /时限内/);
+  await assert.rejects(relay.call(rpc(6)),error=>error.code===-32004 && error.connectionStage==='waiting_for_poll');
   assert.equal(relay.status().pending, 0);
   const inflight = [7,8,9,10].map(id => relay.call(rpc(id)));
   const outcomes = inflight.map(p => p.catch(error => error));
@@ -92,9 +98,9 @@ try {
   assert.equal(relay.status().pending, 0);
   assert.equal((await call('/poll')).status, 409);
   assert.deepEqual(relay.tools,tools);
-  const catalog = [...cloudTools, {...descriptor('polaris_catalog'),description:'业务'.repeat(16_000)}];
+  const catalog = [...cloudTools, {...descriptor('large_schema_fixture'),description:'业务'.repeat(16_000)}];
   assert.ok(Buffer.byteLength(JSON.stringify(catalog)) > 93_120);
-  const tooLarge = [...cloudTools,{...descriptor('polaris_catalog'),description:'a'.repeat(MAX_CATALOG_BYTES)}];
+  const tooLarge = [...cloudTools,{...descriptor('large_schema_fixture'),description:'a'.repeat(MAX_CATALOG_BYTES)}];
   assert.equal((await call('/ready',{...viewer,tools:tooLarge})).status,413);
   const approval={...viewer,idle_recovery:true,consent_id:crypto.randomUUID(),tools:catalog};
   const ready = await (await call('/ready',approval)).json();
@@ -144,12 +150,20 @@ try {
   const probe=statusCall(204);
   assert.equal(opened,opensBeforeIdle,'another in-flight call must keep the original pairing');
   await Promise.all([other,probe].map(p=>assert.rejects(p,error=>error.connectionStage==='waiting_for_poll')));
-  await assert.rejects(statusCall(205),/连接本机 Agent/);
-  await assert.rejects(statusCall(206),/连接本机 Agent/);
+  for (const id of [205,206]) await assert.rejects(statusCall(id),e=>e.connectionStage==='waiting_for_poll');
+  assert.equal(opened,opensBeforeIdle);
+  assert.equal(relay.holdsPage(),true);
+  const resumedOriginal=relay.discover();
+  assert.equal((await call('/ready',{...approval,resume_id:fresh.resume_id},freshHeaders)).status,200);
+  assert.deepEqual(await resumedOriginal,catalog);
+  assert.equal(opened,opensBeforeIdle);
+  clock+=8*60_000;
+  const requestedReopen=Promise.all([relay.discover(undefined,true),relay.discover(undefined,true)]);
   assert.equal(opened,opensBeforeIdle+1);
   assert.equal(relay.status().identity,null);
   assert.equal((await call('/ready',{...approval,resume_id:fresh.resume_id},freshHeaders)).status,409);
   const reconsent=await (await call('/ready',{...approval,consent_id:crypto.randomUUID()})).json();
+  await requestedReopen;
   const newHeaders={'X-Polaris-Pairing':reconsent.resume_id};
   const checked=statusCall(207);
   const recoveredJobs=(await (await call('/poll',undefined,newHeaders)).json()).jobs;
@@ -157,7 +171,7 @@ try {
   const checkedReply={jsonrpc:'2.0',id:207,result:{verified:true}};
   await call('/result',{id:recoveredJobs[0].id,status:200,body:checkedReply},newHeaders);
   assert.deepEqual(await checked,checkedReply);
-  console.log('PASS registered source-status repair after an unclaimed timeout, single consent prompt, unknown delivered result and no replay.');
+  console.log('PASS cold reads open zero pages; concurrent pair opens one; retries, stale reads and resuming the original page add zero; an explicit reopen adds one. Delivered calls are never replayed.');
   console.log('Relay origin, host, token, pairing, concurrency, timeout, denial, replay and byte-identical response checks passed.');
 } finally { await relay.close(); }
 
