@@ -5,9 +5,9 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 # Polaris 业务查询
 
-安装、更新和首次调用统一从 [接入 Agent](https://polaris-ontology.guoyifan2014.chatgpt.site/workspace#/agents) 进入。当前客户端已有原生 polaris ontology 时直接调用它。以下浏览器配对步骤仅适用于已配置的本机兼容连接。
+在 Windows Codex 输入框用 `@polaris` 选择 **polaris ontology MCP**。安装或更新这个 Git 插件使用站点的[接入指令](https://polaris-ontology.guoyifan2014.chatgpt.site/workspace#/agents)。
 
-Windows 本机通过 stdio 和 Site 会话调用云端 MCP。登录自己的账号后发现当前可用工具，Site 逐次检查访问和操作权限。
+插件通过本机 stdio 和浏览器中已获授权的 Site 账号调用云端 MCP。Site 提供业务工具、数据和匹配规则，逐次检查权限。站点发布业务更新后，重新读取当前工具目录和云端指南即可。
 
 首次从当前 Codex 已注册的插件调用 `polaris_source_status`。请用户在插件打开的站点页面点击“连接本机 Agent”，按提示允许访问本机网络并保留此页。读取 guide，再查询一条可见业务记录。
 

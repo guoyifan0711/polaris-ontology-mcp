@@ -4,7 +4,7 @@
 
 ## Windows Codex 插件升级
 
-已安装 v0.3.1 或 v0.4.0 的同事可以继续使用 `@polaris ontology MCP`。将下面这段话复制给本机 Codex 即可。
+已安装官方 Git 插件的同事继续用 `@polaris` 选择 **polaris ontology MCP**。云端业务工具和匹配规则随站点发布，重新读取目录和指南即可。需要升级本机连接程序时，将下面这段话复制给 Codex。
 
 > 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再按下面的命令从官方 main 安装。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp` 再安装。同名市场来自其他来源时请保留并告诉我。核对安装版本和启用状态后提醒我重启 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
 
@@ -33,8 +33,8 @@ node polaris.mjs install
 
 ## 客户端调用
 
-- ChatGPT 和已能使用 Sites 插件的 Codex 使用原生 **polaris ontology**。发布新工具后，在客户端刷新工具目录或打开新会话。
-- Windows 首次接入时，在检出目录运行 `node polaris.mjs pair`，在浏览器确认账号并保留连接页。命令显示账号可用的工具数量后，按 `node polaris.mjs config` 输出的路径注册服务。同一 Windows 用户、同一检出的 Codex 进程共用此配对。空闲或短暂断网后，页面恢复时会自动核对原账号。主动断开或换账号后重新配对。
+- Codex 使用上面安装的 Git 插件。在聊天里选中 **polaris ontology MCP**，由该插件打开配对页。
+- Claude Code、WorkBuddy 等独立 stdio 客户端首次接入时，在检出目录运行 `node polaris.mjs pair`，在浏览器确认账号并保留连接页。按 `node polaris.mjs config` 输出的路径注册服务。空闲或短暂断网后，页面恢复时会自动核对原账号。主动断开或换账号后重新配对。
 - 在原聊天读取 `polaris_source_status`、`polaris_catalog(section="guide")`，再查一条当前账号可见的业务记录。首次列出的工具数量应与该账号在站点看到的目录一致。
 - 通过 Windows Git 插件接入的 Codex 用户按上面的插件升级步骤更新，原有插件 ID 和输入框中的显示名继续可用。
 
