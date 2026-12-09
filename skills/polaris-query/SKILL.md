@@ -9,7 +9,7 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 Windows 本机通过 stdio 和 Site 会话调用云端 MCP。登录自己的账号后发现当前可用工具，Site 逐次检查访问和操作权限。
 
-首次先调用 polaris_source_status。若返回 connection_required，告知用户在自动打开的 Polaris 页面登录已获授权的账号，点击“连接本机 Agent”；浏览器如询问访问本机网络，需要用户允许。等待用户完成后重试同一工具，保留连接页，可后台使用。该本地入口不执行 codex mcp login，不配置单独的 OAuth 客户端。stdio 的 authStatus=unsupported 表示不使用独立 MCP OAuth；实际登录状态以 Site 连接页和真实工具调用为准。
+首次在官方 Git 检出中运行 `node polaris.mjs pair`。请用户用已获授权的站点账号在浏览器点击“连接本机 Agent”，按提示允许访问本机网络并保留此页。命令显示当前账号的工具数量后再注册或刷新 MCP。在原聊天调用 polaris_source_status、读取 guide 并查询一条可见业务记录。使用期间空闲或网络短暂中断时，保留连接页等待自动恢复。主动断开或切换账号后重新配对。
 
 首次使用先调用 `polaris_catalog(section="guide")`，按返回的 `agent_guide` 选择查询流程和问题范例；不要求用户知道内部字段或工具名。已缓存定义时核对版本，规则从当前云端获取。仅需要原始 OWL 或形式定义时，再读 `section="semantics"` 或 `format="turtle"`。
 

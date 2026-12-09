@@ -3,8 +3,10 @@ import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
+export const CLIENT_VERSION = '0.6.0';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
+export const MAX_CATALOG_BYTES = 1024 * 1024;
 const MAX_RESULT = 8 * 1024 * 1024;
 const CONNECTION_TTL = 45000;
 const fail = (message, code = -32001) => Object.assign(new Error(message), {code});
@@ -39,19 +41,27 @@ export function openBrowser(url) {
   });
 }
 
-export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs = 30000, pollMs = 20000, open = openBrowser, onToolsChanged = () => {}} = {}) {
+export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs = 30000, pollMs = 20000, open = openBrowser, onToolsChanged = () => {}, now = Date.now} = {}) {
   const secret = randomBytes(32).toString('hex');
   const pending = new Map();
   let queue = [];
   let waiter = null;
   let identity = null;
+  let pairingId = null;
+  const discovery = new Set();
   let lastSeen = 0;
   let openedAt = 0;
   let closing = false;
   let catalog = tools;
   let catalogNames = new Set(tools.map(tool => tool.name));
   let expiry;
-  const connected = () => identity !== null && Date.now() - lastSeen < CONNECTION_TTL;
+  const connected = () => identity !== null && now() - lastSeen < CONNECTION_TTL;
+  const prompt = async () => {
+    if (discovery.size || (openedAt && now() - openedAt < 30000)) return;
+    openedAt = now();
+    try { await open(connectUrl); }
+    catch { openedAt = 0; throw fail('无法打开浏览器连接页。请检查本机默认浏览器设置后重试。'); }
+  };
   const replaceCatalog = next => {
     if (JSON.stringify(catalog) === JSON.stringify(next)) return;
     catalog = next;
@@ -60,17 +70,20 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
   };
   const disconnect = message => {
     identity = null;
+    pairingId = null;
+    openedAt = 0;
     lastSeen = 0;
     clearTimeout(expiry);
     replaceCatalog(tools);
     queue = [];
+    for (const waiter of discovery) waiter.reject(fail(message));
     if (waiter) { waiter.finish([]); waiter = null; }
     for (const entry of [...pending.values()]) entry.reject(fail(message));
   };
   const heartbeat = () => {
-    lastSeen = Date.now();
+    lastSeen = now();
     clearTimeout(expiry);
-    expiry = setTimeout(() => disconnect('Site 会话连接已超时，请重新连接'), CONNECTION_TTL).unref();
+    if (!pairingId) expiry = setTimeout(() => disconnect('Site 会话连接已超时，请重新连接'), CONNECTION_TTL).unref();
   };
   const server = createServer(async (request, response) => {
     const address = server.address();
@@ -93,7 +106,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       response.writeHead(204, {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Polaris-Pairing',
         'Access-Control-Allow-Private-Network': 'true',
         'Access-Control-Max-Age': '600', Vary: 'Origin', 'Cache-Control': 'no-store',
       });
@@ -104,7 +117,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     if (Buffer.byteLength(bearer) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(bearer), Buffer.from(expected))) return send(401, {error: '本次连接信息无效，请回到 Codex 重试'});
     try {
       if (path === '/ready' && request.method === 'POST') {
-        const body = await readBody(request, MAX_INPUT);
+        const body = await readBody(request, MAX_CATALOG_BYTES);
         if (body?.protocol !== 2) return send(400, {error: '连接页尚未更新，请重新打开 Polaris 连接页'});
         const {email, subject, tools: next} = body;
         if (typeof email !== 'string' || email.length > 254 || !email.includes('@') ||
@@ -113,21 +126,39 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         const names = new Set(next.map(t => t.name));
         if (names.size !== next.length || !tools.every(t => names.has(t.name))) return send(400, {error: '云端工具目录不符'});
         if (identity && (identity.email !== email || identity.subject !== subject)) return send(409, {error: '当前连接属于另一个账号，请先断开连接'});
+        if (body.resume_id !== undefined && (!pairingId || body.resume_id !== pairingId))
+          return send(409, {error: '原配对已结束，请重新连接'});
+        if (pairingId && (body.resume_id ?? body.consent_id) !== pairingId) return send(409, {error: '已有连接页正在使用本机 Agent'});
+        if (body.idle_recovery === true && !identity) {
+          // Allow an explicit consent to survive a lost first acknowledgement.
+          pairingId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.consent_id || '') ? body.consent_id : randomUUID();
+        }
+        if (!connected() && waiter) waiter.finish([]);
         identity = {email, subject};
         heartbeat();
         replaceCatalog(next);
-        return send(200, {connected: true});
+        for (const waiter of discovery) waiter.resolve(next);
+        return send(200, {connected: true, client_version:CLIENT_VERSION, ...(pairingId ? {resume_id:pairingId} : {})});
       }
       if (path === '/status' && request.method === 'GET') return send(200, {connected: connected(), identity, pending: pending.size});
       if (path === '/disconnect' && request.method === 'POST') {
-        await readBody(request, MAX_INPUT);
+        const body = await readBody(request, MAX_INPUT);
+        if (pairingId && body?.resume_id !== pairingId) return send(409, {error:'配对已变更'});
         disconnect('Site 会话连接已断开');
         return send(200, {connected: false});
       }
-      if (!connected()) return send(409, {error: '请先完成 Site 会话连接'});
+      if (pairingId && request.headers['x-polaris-pairing'] !== pairingId) return send(409, {error:'配对已变更'});
+      if (!connected()) return send(409, pairingId ? {code:'resume_required',error:'请恢复当前关联的 Site 会话'} : {error: '请先完成 Site 会话连接'});
       if (path === '/poll' && request.method === 'GET') {
         heartbeat();
-        if (queue.length) { const jobs = queue; queue = []; return send(200, {jobs}); }
+        const jobs = queue.filter(job => {
+          const entry = pending.get(job.id);
+          if (entry && now() < entry.deadline && catalogNames.has(job.rpc.params.name)) return true;
+          entry?.reject(fail('请求已超时或已不在当前账号的工具目录中'));
+          return false;
+        });
+        queue = [];
+        if (jobs.length) return send(200, {jobs});
         if (waiter) waiter.finish([]);
         const current = {finish: jobs => { clearTimeout(timer); if (waiter === current) waiter = null; send(200, {jobs}); }};
         const timer = setTimeout(() => current.finish([]), pollMs);
@@ -138,7 +169,8 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       if (path === '/result' && request.method === 'POST') {
         const body = await readBody(request, MAX_RESULT);
         const entry = pending.get(body.id);
-        if (!entry || !Number.isInteger(body.status) || !body.body || body.body.jsonrpc !== '2.0' || body.body.id !== entry.rpcId) return send(400, {error: '返回内容不对应当前请求'});
+        if (!entry) return send(400, {code:'stale_job',error:'调用已结束'});
+        if (!Number.isInteger(body.status) || !body.body || body.body.jsonrpc !== '2.0' || body.body.id !== entry.rpcId) return send(400, {error: '返回内容不对应当前请求'});
         heartbeat();
         if ([401,403].includes(body.status)) {
           disconnect('Site 已拒绝访问，请用获授权的账号重新登录连接');
@@ -160,16 +192,33 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     connectUrl,
     get tools() { return catalog; },
     status() { return {connected: connected(), identity, pending: pending.size}; },
-    async call(rpc) {
+    async discover(signal, repair = false) {
+      if (repair && identity && !connected()) disconnect('已请求重新打开 Site 配对页');
+      if (identity) return catalog;
+      await prompt();
+      if (identity) return catalog;
+      signal?.throwIfAborted();
+      return new Promise((resolve, reject) => {
+        const finish = fn => value => {
+          clearTimeout(timer);
+          discovery.delete(waiter);
+          signal?.removeEventListener('abort', abort);
+          fn(value);
+        };
+        const waiter = {resolve:finish(resolve), reject:finish(reject)};
+        const abort = () => waiter.reject(fail('客户端已结束'));
+        const timer = setTimeout(() => waiter.reject(fail('等待配对超时。请完成浏览器配对后重新读取工具目录。')), 120000);
+        discovery.add(waiter);
+        signal?.addEventListener('abort', abort, {once:true});
+      });
+    },
+    async call(rpc, signal) {
       if (closing) throw fail('连接已结束');
+      signal?.throwIfAborted();
       if (rpc?.method !== 'tools/call' || typeof rpc.params?.name !== 'string') throw fail('工具调用无效', -32602);
       if (Buffer.byteLength(JSON.stringify(rpc)) > MAX_RPC_BYTES) throw fail('调用参数过大', -32602);
-      if (!connected()) {
-        if (Date.now() - openedAt > 10000) {
-          openedAt = Date.now();
-          try { await open(connectUrl); }
-          catch { throw fail('无法打开浏览器连接页。请检查本机默认浏览器设置后重试。'); }
-        }
+      if (!connected() && !pairingId) {
+        await prompt();
         throw fail('请在已打开的 Polaris 连接页，用获 Site 授权的账号登录并点击“连接本机 Agent”。完成后重试，使用期间保留连接页。');
       }
       if (!catalogNames.has(rpc.params.name)) throw fail('当前账号的工具目录中没有该工具', -32602);
@@ -178,14 +227,17 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       return new Promise((resolve, reject) => {
         const finish = fn => value => {
           clearTimeout(timer);
+          signal?.removeEventListener('abort',abort);
           pending.delete(id);
           queue = queue.filter(job => job.id !== id);
           fn(value);
         };
-        const timer = setTimeout(() => pending.get(id)?.reject(fail('Site 连接页未在时限内返回，请检查页面后重试', -32004)), timeoutMs);
-        pending.set(id, {rpcId: rpc.id, resolve: finish(resolve), reject: finish(reject)});
+        const abort = () => pending.get(id)?.reject(fail('发起调用的客户端已结束'));
+        const timer = setTimeout(() => pending.get(id)?.reject(fail('Site 连接页未在时限内返回。请检查原页。如已关闭，运行 node polaris.mjs pair 重新配对。', -32004)), timeoutMs);
+        pending.set(id, {rpcId: rpc.id, deadline:now()+timeoutMs, resolve: finish(resolve), reject: finish(reject)});
+        signal?.addEventListener('abort',abort,{once:true});
         const job = {id, rpc};
-        if (waiter) waiter.finish([job]);
+        if (waiter && connected()) waiter.finish([job]);
         else queue.push(job);
       });
     },

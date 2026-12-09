@@ -25,7 +25,11 @@ function updateCheckout() {
 
 try {
   if (action === 'serve' && !args.length) {
-    await import('./scripts/stdio.mjs');
+    const {serveStdio} = await import('./scripts/stdio.mjs');
+    await serveStdio();
+  } else if (action === 'pair' && !args.length) {
+    const {pair} = await import('./scripts/stdio.mjs');
+    await pair();
   } else if (action === 'config' && !args.length) {
     console.log(JSON.stringify({mcpServers: {'polaris-ontology': {command: process.execPath, args: [entry, 'serve']}}}, null, 2));
   } else if (['install', 'update'].includes(action)) {
@@ -36,7 +40,7 @@ try {
     console.log(url);
     if (!args.includes('--print')) await openBrowser(url);
   } else {
-    throw new Error('用法：node polaris.mjs [install|update] [codex|chatgpt|claude|workbuddy] [--print]，或使用 config / serve。');
+    throw new Error('用法：node polaris.mjs [install|update] [codex|chatgpt|claude|workbuddy] [--print]，或使用 config / pair / serve。');
   }
 } catch (error) {
   console.error(error.message);

@@ -15,7 +15,8 @@ node polaris.mjs install
 ## 客户端调用
 
 - ChatGPT 和已能使用 Sites 插件的 Codex 使用原生 **polaris ontology**。发布新工具后，在客户端刷新工具目录或打开新会话。
-- Claude Code、WorkBuddy，以及经确认无法使用原生插件的 Windows 本机客户端，通过接入页配置同一服务。需要本机传输时，`node polaris.mjs config` 输出此检出和 Node 的绝对路径，客户端以 `node polaris.mjs serve` 启动。已配置的客户端原位更新同一项，更新 Git 后重启连接并重新配对。
+- Windows 首次接入时，在检出目录运行 `node polaris.mjs pair`，在浏览器确认账号并保留连接页。命令显示账号可用的工具数量后，按 `node polaris.mjs config` 输出的路径注册服务。同一 Windows 用户、同一检出的 Codex 进程共用此配对。空闲或短暂断网后，页面恢复时会自动核对原账号。主动断开或换账号后重新配对。
+- 在原聊天读取 `polaris_source_status`、`polaris_catalog(section="guide")`，再查一条当前账号可见的业务记录。首次列出的工具数量应与该账号在站点看到的目录一致。
 - 已安装旧版 Windows 插件的 Codex，先在本站原生插件中成功调用 `polaris_source_status`，再停用该客户端的旧 `polaris-ontology-mcp@polaris-ontology-mcp` 并打开新会话。其他用户和其他客户端分别迁移。
 
 ## 维护

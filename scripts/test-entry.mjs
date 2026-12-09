@@ -35,17 +35,28 @@ try {
   assert.throws(() => execFileSync(process.execPath,[join(dir,'polaris.mjs'),'update','--print'],{stdio:'pipe'}), error => error.stderr.toString().includes('干净的 main'));
 } finally { rmSync(dir, {recursive:true,force:true}); }
 
+const runtime = mkdtempSync(join(tmpdir(),'polaris-entry-ipc-'));
+process.env.POLARIS_MCP_RUNTIME_DIR = runtime;
+const {startHost} = await import('./stdio.mjs');
+const stop = new AbortController();
+let listening;
+const ready = new Promise(resolve=>{listening=resolve;});
+const host = startHost({open:async()=>{throw Error('ping should not open a browser');}},{signal:stop.signal,onListening:listening});
+await ready;
 const process_ = spawn(configuration.command, configuration.args, {stdio:['pipe','pipe','pipe'],windowsHide:true});
 let timeout;
 try {
   const lines = createInterface({input:process_.stdout});
   const reply = once(lines, 'line');
   timeout = setTimeout(() => process_.kill(), 8000);
-  process_.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'}) + '\n');
+  process_.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'}) + '\n');
   const [line] = await reply;
-  assert.deepEqual(JSON.parse(line).result.tools.map(t=>t.name), ['polaris_source_status']);
+  assert.deepEqual(JSON.parse(line).result,{});
   const done = once(process_, 'exit');
   process_.stdin.end();
   assert.equal((await done)[0], 0);
-} finally {clearTimeout(timeout);if(process_.exitCode === null)process_.kill();}
-console.log('Unified entry, four clients, update guards, single registration and real stdio discovery passed.');
+} finally {
+  clearTimeout(timeout);if(process_.exitCode === null)process_.kill();
+  stop.abort();await host;rmSync(runtime,{recursive:true,force:true});
+}
+console.log('Unified entry, four clients, update guards, single registration and stdio ping passed.');
