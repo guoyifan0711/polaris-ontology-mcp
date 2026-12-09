@@ -9,7 +9,9 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 Windows 本机通过 stdio 和 Site 会话调用云端 MCP。登录自己的账号后发现当前可用工具，Site 逐次检查访问和操作权限。
 
-首次在官方 Git 检出中运行 `node polaris.mjs pair`。请用户用已获授权的站点账号在浏览器点击“连接本机 Agent”，按提示允许访问本机网络并保留此页。命令显示当前账号的工具数量后再注册或刷新 MCP。在原聊天调用 polaris_source_status、读取 guide 并查询一条可见业务记录。使用期间空闲或网络短暂中断时，保留连接页等待自动恢复。主动断开或切换账号后重新配对。
+首次从当前 Codex 已注册的插件调用 `polaris_source_status`。请用户在插件打开的站点页面点击“连接本机 Agent”，按提示允许访问本机网络并保留此页。读取 guide，再查询一条可见业务记录。
+
+重启后把原配对页切回前台。若报告 `waiting_for_poll`，在同一注册插件再读 `polaris_source_status`，原页仍失联时插件会发起配对。若报告 `waiting_for_result`，写入结果待核，应先回读后再决定是否重试。旧版仍超时时可用当前注册的实际安装路径运行 `node polaris.mjs pair`。遇到权限错误时区分 Windows 命名管道与运行目录，报告错误码并按设备策略处理。主动断开或切换账号后重新配对。
 
 首次使用先调用 `polaris_catalog(section="guide")`，按返回的 `agent_guide` 选择查询流程和问题范例；不要求用户知道内部字段或工具名。已缓存定义时核对版本，规则从当前云端获取。仅需要原始 OWL 或形式定义时，再读 `section="semantics"` 或 `format="turtle"`。
 

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
-import {once} from 'node:events';
+import {EventEmitter, once} from 'node:events';
+import net from 'node:net';
+import {syncBuiltinESMExports} from 'node:module';
 import {readFileSync, existsSync, mkdtempSync, copyFileSync, rmSync, mkdirSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -49,6 +51,23 @@ try {
 
 const runtime = mkdtempSync(join(tmpdir(),'polaris-entry-ipc-'));
 process.env.POLARIS_MCP_RUNTIME_DIR = runtime;
+const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
+assert.throws(() => execFileSync(process.execPath,[entry,'pair'],{
+  encoding:'utf8',stdio:'pipe',timeout:12000,
+  env:{...process.env,NODE_OPTIONS:[permissionFlag,'--allow-fs-read=*','--allow-child-process'].join(' ')},
+}), error => error.status===1 && /无权写入.*Polaris 临时连接目录.*ERR_ACCESS_DENIED/.test(error.stderr));
+const originalConnect=net.createConnection;
+try {
+  net.createConnection=()=>{
+    const socket=new EventEmitter();
+    socket.destroy=()=>{};
+    queueMicrotask(()=>socket.emit('error',Object.assign(new Error('connect EPERM'),{code:'EPERM'})));
+    return socket;
+  };
+  syncBuiltinESMExports();
+  const {connectHost}=await import('./shared-session.mjs');
+  await assert.rejects(connectHost(),error=>error.polarisResource==='pipe' && error.code==='EPERM' && !error.message.includes('临时连接目录'));
+} finally {net.createConnection=originalConnect;syncBuiltinESMExports();}
 const {startHost} = await import('./stdio.mjs');
 const stop = new AbortController();
 let listening;

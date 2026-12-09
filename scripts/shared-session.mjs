@@ -16,6 +16,18 @@ const pipe = process.platform === 'win32' ? '\\\\.\\pipe\\polaris-stdio-' + scop
 const keyFile = pid => join(dir, pid + '.key');
 const sign = (key, label, challenge) => createHmac('sha256', key).update(label).update(challenge).digest();
 const nonceSize = 32;
+const deniedCodes = new Set(['EACCES','EPERM','EROFS','ERR_ACCESS_DENIED']);
+function permissionError(code, resource) {
+  if (!deniedCodes.has(code)) return null;
+  const target = {
+    runtimeRead:'读取当前用户的 Polaris 临时连接目录 ' + dir,
+    runtimeWrite:'写入当前用户的 Polaris 临时连接目录 ' + dir,
+    pipe:process.platform==='win32' ? '访问本机 Polaris 的 Windows 命名管道' : '访问本机 Polaris 的进程间连接',
+    spawn:'启动本机 Polaris 连接程序',
+  }[resource];
+  if (typeof target !== 'string') return null;
+  return Object.assign(new Error('当前进程无权' + target + '（' + code + '）。请从 Codex 已注册的 Polaris 插件启动。如仍受限，请按组织策略核对这项权限。'), {code, polarisResource:resource});
+}
 
 // Read only the handshake bytes. Any pipelined MCP data stays in the socket.
 async function take(socket, size) {
@@ -38,10 +50,10 @@ async function take(socket, size) {
 async function attach() {
   const socket = createConnection(pipe);
   try {
-    await once(socket, 'connect');
+    await once(socket, 'connect').catch(error => { throw permissionError(error.code, 'pipe') || error; });
     socket.setTimeout(4000, () => socket.destroy());
     const hello = await take(socket, 4 + nonceSize);
-    const key = await readFile(keyFile(hello.readUInt32BE(0)));
+    const key = await readFile(keyFile(hello.readUInt32BE(0))).catch(error => { throw permissionError(error.code, 'runtimeRead') || error; });
     const challenge = Buffer.concat([hello.subarray(4), randomBytes(nonceSize)]);
     socket.write(Buffer.concat([challenge.subarray(nonceSize), sign(key, 'client', challenge)]));
     if (!timingSafeEqual(await take(socket, nonceSize), sign(key, 'server', challenge))) throw Error('本机 MCP 身份校验失败');
@@ -53,27 +65,38 @@ export async function connectHost() {
   try { return await attach(); }
   catch (error) { if (!['ENOENT','ECONNREFUSED','EPIPE'].includes(error.code)) throw error; }
   const child = spawn(process.execPath, [fileURLToPath(new URL('./stdio.mjs', import.meta.url)), '--host'], {
-    detached:true, windowsHide:true, stdio:'ignore',
+    detached:true, windowsHide:true, stdio:['ignore','ignore','ignore','ipc'],
   });
-  await once(child, 'spawn');
-  child.unref();
-  for (let i=0; i<80; i++) {
-    await delay(75);
-    try { return await attach(); }
-    catch (error) { if (!['ENOENT','ECONNREFUSED','EPIPE'].includes(error.code)) throw error; }
+  let startupError;
+  child.on('message', message => {
+    if (message?.type === 'startup-denied') startupError = permissionError(message.code, message.resource);
+  });
+  try {
+    await once(child, 'spawn').catch(error => { throw permissionError(error.code, 'spawn') || error; });
+    child.unref();
+    for (let i=0; i<80; i++) {
+      await delay(75);
+      if (startupError) throw startupError;
+      try { return await attach(); }
+      catch (error) { if (!['ENOENT','ECONNREFUSED','EPIPE'].includes(error.code)) throw error; }
+    }
+    throw Error('本机 MCP 服务未能启动');
+  } finally {
+    if (child.connected) child.disconnect();
   }
-  throw Error('本机 MCP 服务未能启动');
 }
 
 // Only a process in this user's profile and installation can complete the handshake.
 // This temporary IPC key never enters a browser or carries Site credentials.
 export async function hostSessions(serve, status, {graceMs=90000,signal,onListening}={}) {
-  await mkdir(dir,{recursive:true,mode:0o700});
-  const info = await lstat(dir);
-  if (!info.isDirectory() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077))))
-    throw Error('本机 MCP 运行目录须属于当前用户');
   const key = randomBytes(32), file = keyFile(process.pid);
-  await writeFile(file,key,{mode:0o600});
+  try {
+    await mkdir(dir,{recursive:true,mode:0o700});
+    const info = await lstat(dir);
+    if (!info.isDirectory() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077))))
+      throw Error('本机 MCP 运行目录须属于当前用户');
+    await writeFile(file,key,{mode:0o600});
+  } catch (error) { throw permissionError(error.code, 'runtimeWrite') || error; }
   let lastClient = Date.now();
   const clients = new Set();
   const server = createServer(async socket => {
@@ -100,7 +123,7 @@ export async function hostSessions(serve, status, {graceMs=90000,signal,onListen
   } catch (error) {
     await unlink(file).catch(()=>{});
     if (error.code==='EADDRINUSE') return;
-    throw error;
+    throw permissionError(error.code, 'pipe') || error;
   }
   const idle = setInterval(() => {
     if (clients.size || status().connected) lastClient = Date.now();

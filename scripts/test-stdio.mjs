@@ -44,17 +44,20 @@ function start(useLauncher=false) {
 }
 
 const stop=new AbortController();
+const replacementStop=new AbortController();
+let replacement;
 let opened=0, firstOpen;
 const opening=new Promise(resolve=>{firstOpen=resolve;});
 let listening;
 const ready=new Promise(resolve=>{listening=resolve;});
-const host=startHost({open:async url=>{opened++;firstOpen(url);}}, {signal:stop.signal,onListening:listening});
+let clock=Date.now();
+const host=startHost({now:()=>clock,open:async url=>{opened++;firstOpen(url);}}, {signal:stop.signal,onListening:listening});
 try {
   await ready;
   const original=start(true), second=start(), probe=start();
   const init=await original.call(1,'initialize',{protocolVersion:'2025-11-25'});
   assert.ok(init.result.capabilities.tools.listChanged);
-  assert.equal(init.result.serverInfo.version,'0.6.0');
+  assert.equal(init.result.serverInfo.version,'0.6.1');
   assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
   const lists=[original,second,probe].map(client=>client.call(2,'tools/list'));
   const connectUrl=new URL(await opening);
@@ -68,10 +71,14 @@ try {
   const names=['polaris_source_status','polaris_catalog','polaris_query',...Array.from({length:23},(_,i)=>'viewer_tool_'+i)];
   const tools=names.map(name=>({name,inputSchema:{type:'object'},description:'示例'.repeat(610)}));
   assert.ok(Buffer.byteLength(JSON.stringify(tools))>93_120);
-  assert.equal((await local('/ready',{protocol:2,email:'viewer@example.test',subject:'viewer',tools})).status,200);
+  const approval={protocol:2,email:'viewer@example.test',subject:'viewer',tools,idle_recovery:true,consent_id:crypto.randomUUID()};
+  const accepted=await local('/ready',approval);
+  assert.equal(accepted.status,200);
+  headers['X-Polaris-Pairing']=(await accepted.json()).resume_id;
   for(const reply of await Promise.all(lists)) assert.deepEqual(reply.result.tools.map(tool=>tool.name),names);
   const preflight=await promisify(execFile)(process.execPath,[entry,'pair'],{windowsHide:true});
   assert.match(preflight.stdout,/26 个工具/);
+  assert.match(preflight.stdout,/复用当前活动连接/);
   assert.ok(!names.includes('polaris_access_config'));
   await probe.close();
   const result=original.call(4,'tools/call',{name:'polaris_query',arguments:{object_type:'Offer'}});
@@ -83,8 +90,41 @@ try {
   assert.equal(opened,1);
   assert.ok(original.notices.includes('notifications/tools/list_changed'));
   console.log('PASS Windows launcher and three stdio clients: one pairing, first list contains 26 tools, original connection can query after a probe exits.');
+  await Promise.all([original.close(), second.close()]);
+  clock+=8*60_000;
+  const reopened=start(true);
+  assert.equal((await reopened.call(1,'initialize',{})).result.serverInfo.version,init.result.serverInfo.version);
+  assert.equal((await reopened.call(2,'tools/list')).result.tools.length,names.length);
+  const recovered=reopened.call(5,'tools/call',{name:'polaris_query',arguments:{object_type:'Offer'}});
+  assert.equal((await (await local('/poll')).json()).code,'resume_required');
+  assert.equal((await local('/ready',{...approval,resume_id:headers['X-Polaris-Pairing']})).status,200);
+  const [next]=(await (await local('/poll')).json()).jobs;
+  const afterRestart={...body,id:5};
+  await local('/result',{id:next.id,status:200,body:afterRestart});
+  assert.deepEqual(await recovered,afterRestart);
+  assert.equal(opened,1);
+  await reopened.close();
+  stop.abort();await host;
+
+  const newPage=new Promise(resolve=>{firstOpen=resolve;});
+  const newHostReady=new Promise(resolve=>{listening=resolve;});
+  replacement=startHost({open:async url=>{opened++;firstOpen(url);}},{signal:replacementStop.signal,onListening:listening});
+  await newHostReady;
+  const cold=start();
+  const coldList=cold.call(2,'tools/list');
+  const params2=new URLSearchParams(new URL(await newPage).hash.slice(1));
+  assert.notEqual(params2.get('key'),params.get('key'));
+  const freshBase='http://127.0.0.1:'+params2.get('port');
+  const freshHeaders={Origin:SITE_ORIGIN,Authorization:'Bearer '+params2.get('key'),'Content-Type':'application/json'};
+  assert.equal((await (await fetch(freshBase+'/status',{headers:freshHeaders})).json()).identity,null);
+  const grant=await fetch(freshBase+'/ready',{method:'POST',headers:freshHeaders,body:JSON.stringify({...approval,consent_id:crypto.randomUUID()})});
+  assert.equal(grant.status,200);
+  assert.equal((await coldList).result.tools.length,names.length);
+  assert.equal(opened,2);
+  console.log('PASS all stdio clients restarted with a retained host, one original consent and one business read. A replacement host required one new consent.');
 } finally {
   await Promise.all(clients.map(client=>client.close()));
   stop.abort();await host;
+  replacementStop.abort();if(replacement) await replacement;
   await rm(runtime,{recursive:true,force:true});
 }

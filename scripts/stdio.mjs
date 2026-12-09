@@ -33,12 +33,24 @@ function serveClient(socket, relay, listeners) {
       });
     } else if (input.method === 'ping') result({});
     else if (input.method === 'tools/list') {
-      try { result({tools:await relay.discover(lifetime.signal,input.params?._meta?.polarisPair === true)}); }
+      const repair = input.params?._meta?.polarisPair === true;
+      const alreadyConnected = repair && relay.status().connected;
+      try {
+        const tools = await relay.discover(lifetime.signal,repair);
+        result(repair ? {tools,_meta:{polarisPair:alreadyConnected ? 'existing' : 'confirmed'}} : {tools});
+      }
       catch (error) { send(errorReply(input.id, error.code || -32001, error.message)); }
     } else if (input.method === 'tools/call') {
       try { send(await relay.call(input,lifetime.signal)); }
       catch (error) {
-        result({isError:true,content:[{type:'text',text:error.message}],structuredContent:{error:error.message,connection_required:error.code===-32001}});
+        const detail = {error:error.message,connection_required:error.code===-32001};
+        if (error.connectionStage) {
+          detail.code=error.code;
+          detail.connection_stage=error.connectionStage;
+          if (error.connectionStage==='waiting_for_poll') detail.not_started=true;
+          else detail.outcome_unknown=true;
+        }
+        result({isError:true,content:[{type:'text',text:error.message}],structuredContent:detail});
       }
     } else send(errorReply(input.id, -32601, '方法不存在'));
   }
@@ -83,6 +95,8 @@ export async function pair() {
       const reply = JSON.parse(line);
       if (reply.id !== 'pair') continue;
       if (reply.error) throw Error(reply.error.message);
+      if (reply.result._meta?.polarisPair === 'existing') console.log('已复用当前活动连接。');
+      if (reply.result._meta?.polarisPair === 'confirmed') console.log('本次已收到连接页的配对确认。');
       console.log('已读取当前账号的 '+reply.result.tools.length+' 个工具。');
       return;
     }
@@ -91,6 +105,15 @@ export async function pair() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === '--host') await startHost();
-  else await serveStdio();
+  if (process.argv[2] === '--host') {
+    try { await startHost(); }
+    catch (error) {
+      if (process.connected && error.polarisResource) {
+        process.send({type:'startup-denied',resource:error.polarisResource,code:error.code}, () => {
+          if (process.connected) process.disconnect();
+        });
+      } else console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else await serveStdio();
 }

@@ -17,7 +17,9 @@ codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
 
 确认返回的插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.0` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。首次按提示点击「连接本机 Agent」并保留该页。同一账号的页面从后台恢复或网络恢复后，将自动续连。手动断开、关闭连接页或切换账号后需要重新配对。
 
-在新聊天调用 `polaris_source_status`、`polaris_catalog(section="guide")` 并读取一条有权限的业务记录。成功后回复用户「Windows MCP 更新成功」，附实际加载的版本、可见工具数和已读取的记录单号。
+在新聊天用已启用的 `@polaris ontology MCP` 调用 `polaris_source_status`，按插件打开的页面配对，再读取 `polaris_catalog(section="guide")` 和一条有权限的业务记录。成功后回复用户「Windows MCP 更新成功」，附实际加载的版本、可见工具数和已读取的记录单号。
+
+若重启后提示连接中断，先将原页切回前台，从同一插件再调用 `polaris_source_status`。从 v0.6.1 起，若原页未领取上次请求且已失联，插件会打开新的配对页，确认后再查询。请求已发出却未收到结果时，先核对原记录再决定是否重试写入。旧版仍超时时，从当前注册的实际安装目录运行 `node polaris.mjs pair`。若设备策略阻止访问 Windows 命名管道或运行目录，请按错误码核对该项权限。
 
 ## 从 Git 进入
 
