@@ -58,6 +58,8 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
   let missedPoll = false;
   let openedAt = 0;
   let closing = false;
+  let closed;
+  let acknowledgeExit;
   let catalog = tools;
   let catalogNames = new Set(tools.map(tool => tool.name));
   let expiry;
@@ -123,6 +125,11 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     const bearer = request.headers.authorization || '';
     const expected = 'Bearer ' + secret;
     if (Buffer.byteLength(bearer) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(bearer), Buffer.from(expected))) return send(401, {error: '本次连接信息无效，请回到 Codex 重试'});
+    const reportExit = () => {
+      acknowledgeExit?.(request.headers['x-polaris-pairing'], response);
+      send(410, {code:'relay_closed', error:'本机 Agent 已结束，可以关闭此页。下次使用 Polaris 时，请回到 Codex 发起查询。'});
+    };
+    if (closing) return reportExit();
     try {
       if (path === '/ready' && request.method === 'POST') {
         const body = await readBody(request, MAX_CATALOG_BYTES);
@@ -168,7 +175,12 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         queue = [];
         if (jobs.length) return send(200, {jobs});
         if (waiter) waiter.finish([]);
-        const current = {finish: jobs => { clearTimeout(timer); if (waiter === current) waiter = null; send(200, {jobs}); }};
+        const current = {finish: jobs => {
+          clearTimeout(timer);
+          if (waiter === current) waiter = null;
+          if (closing) reportExit();
+          else send(200, {jobs});
+        }};
         const timer = setTimeout(() => current.finish([]), pollMs);
         waiter = current;
         response.once('close', () => { clearTimeout(timer); if (waiter === current) waiter = null; });
@@ -256,11 +268,26 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         else queue.push(job);
       });
     },
-    async close() {
+    close() {
+      if (closing) return closed;
       closing = true;
-      disconnect('本机 MCP 已结束');
-      server.closeAllConnections();
-      await new Promise(resolve => server.close(resolve));
+      closed = (async () => {
+        const activePair = pairingId;
+        // The browser can be between its result acknowledgement and its next poll.
+        const notified = activePair && new Promise(resolve => {
+          const deadline = setTimeout(resolve, 1000);
+          acknowledgeExit = (pair, response) => {
+            if (pair === activePair) response.once('finish', () => { clearTimeout(deadline); resolve(); });
+          };
+        });
+        disconnect('本机 MCP 已结束');
+        await notified;
+        acknowledgeExit = undefined;
+        const stopped = new Promise(resolve => server.close(resolve));
+        server.closeAllConnections();
+        await stopped;
+      })();
+      return closed;
     },
   };
 }

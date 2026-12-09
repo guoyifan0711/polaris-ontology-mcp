@@ -160,3 +160,25 @@ try {
   console.log('PASS registered source-status repair after an unclaimed timeout, single consent prompt, unknown delivered result and no replay.');
   console.log('Relay origin, host, token, pairing, concurrency, timeout, denial, replay and byte-identical response checks passed.');
 } finally { await relay.close(); }
+
+// A connected browser may be between its last result and its next long poll
+// when the host exits. Both that page and a waiting poll need a terminal reply.
+for (const betweenPolls of [false, true]) {
+  const host = await createSessionRelay({tools});
+  const pairing = new URLSearchParams(new URL(host.connectUrl).hash.slice(1));
+  const base = 'http://127.0.0.1:' + host.port;
+  const browserHeaders = {Origin: SITE_ORIGIN, Authorization: 'Bearer ' + pairing.get('key'), 'Content-Type':'application/json'};
+  const ready = await fetch(base + '/ready', {method:'POST', headers:browserHeaders,
+    body:JSON.stringify({...viewer, tools, idle_recovery:true, consent_id:crypto.randomUUID()})});
+  browserHeaders['X-Polaris-Pairing'] = (await ready.json()).resume_id;
+  const poll = () => fetch(base + '/poll', {headers:browserHeaders, signal:AbortSignal.timeout(3000)});
+  const waiting = betweenPolls ? null : poll();
+  if (waiting) await fetch(base + '/status', {headers:browserHeaders});
+  const closed = host.close();
+  try {
+    const reply = await (waiting ?? poll());
+    assert.equal(reply.status, 410);
+    assert.equal((await reply.json()).code, 'relay_closed');
+  } finally { await closed; }
+}
+console.log('PASS graceful host exit reaches both a waiting browser and its next poll.');
