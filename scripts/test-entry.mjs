@@ -6,6 +6,7 @@ import {readFileSync, existsSync, mkdtempSync, copyFileSync, rmSync, mkdirSync} 
 import {join, dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
+import {CLIENT_VERSION} from './session-relay.mjs';
 
 const entry = fileURLToPath(new URL('../polaris.mjs', import.meta.url));
 const run = (...args) => execFileSync(process.execPath, [entry, ...args], {encoding:'utf8'}).trim();
@@ -18,9 +19,20 @@ assert.deepEqual(Object.keys(mcpServers), ['polaris-ontology']);
 const configuration = mcpServers['polaris-ontology'];
 assert.deepEqual(configuration, {command:process.execPath, args:[entry, 'serve']});
 const marketplace = JSON.parse(readFileSync(new URL('../.agents/plugins/marketplace.json', import.meta.url)));
-assert.equal(marketplace.plugins.length, 0);
-assert.equal(existsSync(new URL('../mcp.json', import.meta.url)), false);
-assert.equal(existsSync(new URL('../plugin.json', import.meta.url)), false);
+const plugin = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url)));
+const pluginMcp = JSON.parse(readFileSync(new URL('../mcp.json', import.meta.url)));
+assert.equal(marketplace.name, 'polaris-ontology-mcp');
+assert.deepEqual(marketplace.plugins.map(item => [item.name, item.source.path]), [['polaris-ontology-mcp','./']]);
+assert.equal(plugin.name, marketplace.name);
+assert.equal(plugin.version, CLIENT_VERSION);
+const metadata = plugin.extensions['com.openai'];
+assert.equal(metadata.interface.displayName, 'polaris ontology MCP');
+assert.ok(existsSync(join(dirname(entry), metadata.onboardingSkill)));
+assert.deepEqual(Object.keys(pluginMcp.mcpServers), ['polaris-ontology']);
+const launcher = pluginMcp.mcpServers['polaris-ontology'];
+assert.equal(launcher.command, 'cmd.exe');
+assert.deepEqual(launcher.args, ['/d', '/c', '${PLUGIN_ROOT}/scripts/start.cmd']);
+assert.ok(existsSync(join(dirname(entry), 'scripts', 'start.cmd')));
 
 const dir = mkdtempSync(join(tmpdir(), 'polaris-entry-'));
 try {

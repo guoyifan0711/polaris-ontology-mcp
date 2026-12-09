@@ -2,6 +2,23 @@
 
 **[接入 Polaris Agent](https://polaris-ontology.guoyifan2014.chatgpt.site/workspace#/agents)** 是所有账号的安装、更新和首次调用入口。选择正在使用的客户端，按自己的站点账号验证。业务工具随站点发布，授权目录以该账号实际发现的工具为准。
 
+## Windows Codex 插件升级
+
+已安装 v0.3.1 或 v0.4.0 的同事可以继续使用 `@polaris ontology MCP`。将下面这段话复制给本机 Codex 即可。
+
+> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再按下面的命令从官方 main 安装。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp` 再安装。同名市场来自其他来源时请保留并告诉我。核对安装版本和启用状态后提醒我重启 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
+
+首次安装或移除旧市场后，运行以下两条命令。
+
+```powershell
+codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json
+codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
+```
+
+确认返回的插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.0` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。首次按提示点击「连接本机 Agent」并保留该页。同一账号的页面从后台恢复或网络恢复后，将自动续连。手动断开、关闭连接页或切换账号后需要重新配对。
+
+在新聊天调用 `polaris_source_status`、`polaris_catalog(section="guide")` 并读取一条有权限的业务记录。成功后回复用户「Windows MCP 更新成功」，附实际加载的版本、可见工具数和已读取的记录单号。
+
 ## 从 Git 进入
 
 ```powershell
@@ -17,7 +34,7 @@ node polaris.mjs install
 - ChatGPT 和已能使用 Sites 插件的 Codex 使用原生 **polaris ontology**。发布新工具后，在客户端刷新工具目录或打开新会话。
 - Windows 首次接入时，在检出目录运行 `node polaris.mjs pair`，在浏览器确认账号并保留连接页。命令显示账号可用的工具数量后，按 `node polaris.mjs config` 输出的路径注册服务。同一 Windows 用户、同一检出的 Codex 进程共用此配对。空闲或短暂断网后，页面恢复时会自动核对原账号。主动断开或换账号后重新配对。
 - 在原聊天读取 `polaris_source_status`、`polaris_catalog(section="guide")`，再查一条当前账号可见的业务记录。首次列出的工具数量应与该账号在站点看到的目录一致。
-- 已安装旧版 Windows 插件的 Codex，先在本站原生插件中成功调用 `polaris_source_status`，再停用该客户端的旧 `polaris-ontology-mcp@polaris-ontology-mcp` 并打开新会话。其他用户和其他客户端分别迁移。
+- 通过 Windows Git 插件接入的 Codex 用户按上面的插件升级步骤更新，原有插件 ID 和输入框中的显示名继续可用。
 
 ## 维护
 
