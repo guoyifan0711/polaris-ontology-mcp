@@ -13,9 +13,11 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 若看到 `awaiting_consent` 或 `waiting_for_poll`，请用户将原页切回前台，再从同一插件读来源状态。原页缺少配对信息、失效或已关闭时，用户可在连接页复制重连请求。收到用户明确重开请求后，优先执行当前插件给出的 `reopen_command` 一次，较早版本使用同一安装目录的 `node polaris.mjs pair --reopen`。若报告 `waiting_for_result`，先回读原记录确认写入结果。遇到 Windows 权限错误请报告具体资源和错误码。
 
-配对前只显示三个基础入口。配对完成后先让宿主重新获取 `tools/list`，按这个账号的实际权限选择工具。指南只解释用法。若来源与指南可读、新读取的目录完整、旧聊天仍只显示三个入口，请保留配对页，刷新宿主工具目录或新开聊天。不要反复配对，也不要借通用查询代发未显示的付费或写入请求。
+配对前只有三个基础入口。配对或权限变化后重新获取 `tools/list`，把授权工具名和当前聊天实际可调用的函数逐项对照。按账号权限选择工具，不预设固定数量。目录齐全但聊天缺工具时，保留配对页，刷新宿主目录。仍有缺项时确认 Windows 插件已升级至 0.6.4 或更高版本，重启 Codex 并新开聊天。不要反复配对，也不要借通用查询代发未显示的付费或写入请求。
 
-首次使用先调用 `polaris_catalog(section="guide")`，按返回的 `agent_guide` 选择查询流程和问题范例；不要求用户知道内部字段或工具名。已缓存定义时核对版本，规则从当前云端获取。仅需要原始 OWL 或形式定义时，再读 `section="semantics"` 或 `format="turtle"`。
+需要排查时，在当前启用的 Windows 插件安装目录执行 `node polaris.mjs catalog --json`。返回 `bootstrap_fallback` 或 `bootstrap_relay` 时先检查原配对页。返回 `relay` 时仍须实读来源确认连接。参数显示为 `unknown` 时，用 `node polaris.mjs catalog --json 工具名` 查看当前目录的原始 `inputSchema`，核对条件必填项、ID 类型和批量格式。不要猜参数，也不要把工具缺失或参数不明解释为业务无结果。
+
+首次使用先调用 `polaris_catalog(section="guide")`，按返回的 `agent_guide` 选择查询流程和问题范例；不要求用户知道内部字段或工具名。遵守 `agent_guide.query_rate_limits`，收到限流回执时按 `retry_after_ms` 等待。已缓存定义时核对版本，规则从当前云端获取。仅需要原始 OWL 或形式定义时，再读 `section="semantics"` 或 `format="turtle"`。
 
 若工具尚不支持 `section`，使用 `polaris_catalog()` 中的 `semantic_map` 和指标定义。若尚未连接或无权限，说明具体连接状态，不能把安装完成说成已能查询。
 

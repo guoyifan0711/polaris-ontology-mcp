@@ -5,11 +5,13 @@ import {createInterface} from 'node:readline';
 import {createSessionRelay, MAX_RPC_BYTES, CLIENT_VERSION} from './session-relay.mjs';
 import {connectHost, hostSessions} from './shared-session.mjs';
 import {windowsClient} from './windows-client.mjs';
+import {forCodex} from './catalog.mjs';
 
 const versions = ['2026-07-28','2025-11-25','2025-06-18','2024-11-05'];
 const errorReply = (id, code, message) => ({jsonrpc:'2.0',id,error:{code,message}});
 
 function serveClient(inputStream, output, session, listeners) {
+  let codex=false;
   const lifetime = new AbortController();
   const send = value => { if (!output.destroyed && !lifetime.signal.aborted) output.write(JSON.stringify(value) + '\n'); };
   const changed = () => send({jsonrpc:'2.0',method:'notifications/tools/list_changed'});
@@ -24,21 +26,30 @@ function serveClient(inputStream, output, session, listeners) {
         (input.id !== undefined && !['string','number'].includes(typeof input.id))) {
       send(errorReply(null, -32600, 'JSON-RPC 请求无效')); return;
     }
-    if (input.id === undefined) return;
+    if (input.id === undefined) {
+      if (input.method==='notifications/initialized' && listeners.has(changed)) session.initialized?.();
+      return;
+    }
     const result = value => send({jsonrpc:'2.0', id:input.id, result:value});
     if (input.method === 'initialize') {
+      codex=/^codex(?:[-_]|$)/i.test(input.params?.clientInfo?.name??'');
       listeners.add(changed);
       result({
         protocolVersion:versions.includes(input.params?.protocolVersion) ? input.params.protocolVersion : '2025-11-25',
-        capabilities:{tools:{listChanged:true}},
+        // The same installation can expose a public, authorized or revoked
+        // inventory. It is unsafe to reuse a startup snapshot across sessions.
+        capabilities:{tools:{listChanged:true},experimental:{'codex/tool-catalog-cache':{cacheable:false}}},
         serverInfo:{name:'polaris ontology',version:CLIENT_VERSION},
-        instructions:'先调用 polaris_source_status。若返回 pair_command，请 Agent 在当前用户的本机终端执行一次，请用户在浏览器确认并保留连接页。若收到 reopen_command，请在用户明确要求重新打开配对页后执行一次。已送达但结果未知的写入先读回原记录。配对后请响应 tools/list_changed 重新读取 tools/list，按账号权限发现工具。在原聊天读取来源状态、polaris_catalog(section="guide") 和一条可见记录。写入前核对版本并在写入后回读。申请删除只能提供 confirmation_url，由有权限的人亲自在网页确认删除。',
+        // The Codex plugin budget counts this namespace text once per tool.
+        instructions:codex ? '先查 polaris_source_status。confirmation_url 须本人亲自在网页确认。' :
+          '先调用 polaris_source_status。若返回 pair_command，请 Agent 在当前用户的本机终端执行一次，请用户在浏览器确认并保留连接页。若收到 reopen_command，请在用户明确要求重新打开配对页后执行一次。已送达但结果未知的写入先读回原记录。配对后请响应 tools/list_changed 重新读取 tools/list，按账号权限发现工具。在原聊天读取来源状态、polaris_catalog(section="guide") 和一条可见记录。写入前核对版本并在写入后回读。申请删除只能提供 confirmation_url，由有权限的人亲自在网页确认删除。',
       });
     } else if (input.method === 'ping') result({});
     else if (input.method === 'tools/list') {
       const repair = input.params?._meta?.polarisPair === true;
       try {
-        result(await session.list(lifetime.signal,repair,input.params?._meta?.polarisReopen === true));
+        const page=await session.list(lifetime.signal,repair,input.params?._meta?.polarisReopen === true);
+        result(codex ? {...page,tools:forCodex(page.tools)} : page);
       }
       catch (error) { send(errorReply(input.id, error.code || -32001, error.message)); }
     } else if (input.method === 'tools/call') {
@@ -90,6 +101,26 @@ export async function startHost(options={}, lifecycle) {
   };
   try { await hostSessions(socket => serveClient(socket,socket,session,listeners),relay.holdsPage,lifecycle); }
   finally { await relay.close(); }
+}
+
+// Read the inventory through the existing local relay, without opening a
+// browser or forwarding a business call. Full fields require a specific
+// tool from this inventory. Do not disclose identity or connection data.
+export async function catalogSummary(requested) {
+  if (requested!==undefined && !/^[A-Za-z0-9_.-]{1,128}$/.test(requested)) throw Error('工具名无效');
+  const {tools}=JSON.parse(await readFile(new URL('../tool-catalog.json',import.meta.url),'utf8'));
+  const client=windowsClient(tools,()=>{});
+  try {
+    const page=await client.list();
+    const names=page.tools.map(tool=>tool.name).sort();
+    const source=page.tools===tools ? 'bootstrap_fallback' :
+      JSON.stringify(page.tools)===JSON.stringify(tools) ? 'bootstrap_relay' : 'relay';
+    const header={client_version:CLIENT_VERSION,source,tool_count:names.length};
+    if (requested===undefined) return {...header,names};
+    const tool=page.tools.find(t=>t.name===requested);
+    if (!tool) throw Error('当前目录没有此工具。请核对配对页和账号权限。');
+    return {...header,name:tool.name,description:tool.description,inputSchema:tool.inputSchema};
+  } finally { client.close(); }
 }
 
 export async function serveStdio() {

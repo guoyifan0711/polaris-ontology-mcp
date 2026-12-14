@@ -20,7 +20,12 @@ function interrupted(method) {
 // explicit pair command owns the relay; an inventory probe never starts one.
 export function windowsClient(bootstrap, changed) {
   let current, opening, closed=false;
-  let listed=false, waiting=false, retry, delayMs=200, refreshing;
+  let initialized=false, published=false, waiting=false, retry, delayMs=200, refreshing;
+  function announce() {
+    if (closed) return;
+    published=true;
+    changed();
+  }
   function subscribed() {
     waiting=false;
     clearTimeout(retry);
@@ -37,6 +42,9 @@ export function windowsClient(bootstrap, changed) {
       try {
         const peer=await host();
         if (peer) await refresh(peer);
+        // A host that skipped its first list may still hold a different user's
+        // catalog. Invalidate it once even if no pairing process exists.
+        else if (waiting && !published) announce();
       } catch { /* A later user call reports connection and permission errors. */ }
       watch();
     },delayMs);
@@ -51,7 +59,7 @@ export function windowsClient(bootstrap, changed) {
       const {result}=await peer.request('tools/list',{});
       if (closed || current!==peer || !waiting || !Array.isArray(result?.tools)) return;
       subscribed();
-      if (JSON.stringify(result.tools)!==JSON.stringify(bootstrap)) changed();
+      if (!published || JSON.stringify(result.tools)!==JSON.stringify(bootstrap)) announce();
     } catch { /* Keep waiting for a healthy local session. */ }
     finally {
       if (refreshing===peer) refreshing=undefined;
@@ -88,8 +96,8 @@ export function windowsClient(bootstrap, changed) {
       }
       replies.clear();
       lines.close();
-      if (attached && listed && !closed) {
-        if (!waiting) changed();
+      if (attached && (published || initialized) && !closed) {
+        if (!waiting) announce();
         waiting=true;
         watch();
       }
@@ -98,7 +106,7 @@ export function windowsClient(bootstrap, changed) {
       let msg;
       try { msg=JSON.parse(line); } catch { socket.destroy();return; }
       if (msg.method==='notifications/tools/list_changed') {
-        if (current===peer && !closed) { subscribed();changed(); }
+        if (current===peer && !closed) { subscribed();announce(); }
         return;
       }
       const entry=replies.get(msg.id);
@@ -119,19 +127,28 @@ export function windowsClient(bootstrap, changed) {
     return opening;
   }
   return {
+    initialized() {
+      if (initialized || closed) return;
+      initialized=true;
+      if (published) return;
+      // Cached startup can omit tools/list. Subscribe without starting a
+      // pairing process. An immediate ordinary list cancels this delayed probe.
+      waiting=true;
+      watch();
+    },
     async list() {
       try {
         const peer=await host();
         if (!peer) throw needsPair();
         const response=await peer.request('tools/list',{});
         if (response.error) throw Object.assign(new Error(response.error.message),{code:response.error.code});
-        listed=true;
+        published=true;
         if (current===peer && !peer.socket.destroyed) subscribed();
         return response.result;
       } catch {
         // A disappearing or inaccessible relay cannot prevent public tool discovery.
         // A real call still reports the specific connection or permission error.
-        listed=waiting=true;
+        published=waiting=true;
         watch();
         return {tools:bootstrap};
       }

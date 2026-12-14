@@ -6,7 +6,7 @@
 
 已安装官方 Git 插件的同事继续用 `@polaris` 选择 **polaris ontology MCP**。云端业务工具和匹配规则随站点发布，重新读取目录和指南即可。需要升级本机连接程序时，将下面这段话复制给 Codex。
 
-> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再按下面的命令从官方 main 安装。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp` 再安装。同名市场来自其他来源时请保留并告诉我。核对安装版本和启用状态后提醒我重启 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
+> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.6.4 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
 
 首次安装或移除旧市场后，运行以下两条命令。
 
@@ -15,7 +15,7 @@ codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json
 codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
 ```
 
-确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.3` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
+确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.4` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
 
 Agent 先用原插件调用 `polaris_source_status`。首次连接如返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。用户在打开的 Polaris 页面点击「连接本机 Agent」并保留该页。配对命令读回云端来源快照后才报告成功。Agent 随后在原聊天读取 `polaris_catalog(section="guide")` 和一笔可见记录，回复实际版本、配对回报的授权工具数和记录单号。
 
@@ -38,6 +38,21 @@ node polaris.mjs install
 - 未配对时，Windows 客户端先显示来源、指南和查询三个只读入口。配对成功后，客户端通过 `notifications/tools/list_changed` 提醒宿主重新读取 `tools/list`。即使聊天早于配对进程启动，也会自动检测本机已有连接。检测只读取目录，不会打开页面或重放查询。工具数量按 Site 账号权限决定。若来源可读且重新发现的目录完整，旧聊天仍只显示三个入口，请保留配对页，刷新宿主工具目录或新开聊天。
 - 通过 Windows Git 插件接入的 Codex 用户按上面的插件升级步骤更新，原有插件 ID 和输入框中的显示名继续可用。
 
+## 核对 Windows Codex 的工具目录
+
+0.6.4 精简了 Codex 重复计入每个工具的说明，保留各工具的输入字段、批量参数、返回预览和使用限制。配对或权限变化后，插件会通知支持动态刷新的宿主。账号的授权工具数可以不同。要确认工具真的能用，还需检查当前聊天里能调用的函数。
+
+在**当前启用版本的插件安装目录**运行以下只读命令。第一条列出插件版本、目录来源、工具数和名称。第二条只查看指定工具的原始参数和说明。两条命令都不会发起业务请求、重新配对或打开网页。
+
+```powershell
+node polaris.mjs catalog --json
+node polaris.mjs catalog --json polaris_query
+```
+
+- `bootstrap_fallback` 表示本机暂时未读到连接进程。`bootstrap_relay` 表示连接进程只返回三个基础入口。请先检查原配对页。
+- `relay` 表示读到了连接进程提供的目录。请用 `polaris_source_status` 确认当前账号能访问站点。若目录完整、聊天仍缺工具，保留原配对页，完全退出并重启 Codex，在新聊天重新选择插件。不要反复配对或删除全局缓存。
+- 若某个复杂字段显示为 `unknown`，从上面的单工具命令核对 `inputSchema`。只按当前授权执行，先核对写入条件。请勿把完整业务目录发到公开问题区。
+
 ## 维护
 
-站点负责业务工具、数据和权限。Git 只分发本机传输和统一入口。历史安装可继续按既有版本连接。运行 `node scripts/test-entry.mjs`、`node scripts/test-session-relay.mjs`、`node scripts/test-stdio.mjs` 核验入口、配对和协议。
+站点负责业务工具、数据和权限。Git 只分发本机传输和统一入口。历史安装可继续按既有版本连接。运行 `node scripts/test-catalog.mjs`、`node scripts/test-entry.mjs`、`node scripts/test-session-relay.mjs`、`node scripts/test-stdio.mjs` 核验入口、配对和协议。

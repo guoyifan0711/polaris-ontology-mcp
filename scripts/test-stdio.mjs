@@ -32,7 +32,9 @@ function start(useLauncher=false) {
     else pending.get(reply.id)?.(reply);
   });
   const ended=once(child,'exit');
-  const client={notices, call(id,method,params) {
+  const client={notices, notify(method) {
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',method})+'\n');
+  },call(id,method,params) {
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('stdio timeout: '+errors)),9000);
       pending.set(id,reply=>{ clearTimeout(timer);pending.delete(id);resolve(reply); });
@@ -52,6 +54,25 @@ let listening;
 const ready=new Promise(resolve=>{listening=resolve;});
 let clock=Date.now();
 const bootstrap=['polaris_source_status','polaris_catalog','polaris_query'];
+const catalog=async (...options)=>JSON.parse((await promisify(execFile)(process.execPath,
+  [entry,'catalog','--json',...options],{windowsHide:true,timeout:8000})).stdout);
+const cached=process.platform==='win32' ? start(true) : null;
+if (cached) {
+  const init=await cached.call(1,'initialize',{clientInfo:{name:'codex-mcp-client'}});
+  assert.equal(init.result.capabilities.experimental['codex/tool-catalog-cache'].cacheable,false);
+  assert.ok(Buffer.byteLength(init.result.instructions)<=96);
+  assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
+  cached.notify('notifications/initialized');
+  cached.notify('notifications/initialized');
+  // A warm client has made no tools/list call. One notice invalidates any
+  // previous catalog, even if the user's pairing process is gone.
+  for (let i=0;i<50 && !cached.notices.length;i++) await delay(40);
+  await delay(460);
+  assert.deepEqual(cached.notices,['notifications/tools/list_changed']);
+  const known=await catalog();
+  assert.equal(known.source,'bootstrap_fallback');
+  assert.deepEqual(known.names,[...bootstrap].sort());
+}
 const early=process.platform==='win32' ? start(true) : null;
 if (early) {
   await early.call(1,'initialize',{protocolVersion:'2025-11-25'});
@@ -65,7 +86,7 @@ try {
   const original=start(true), second=start(), probe=start();
   const init=await original.call(1,'initialize',{protocolVersion:'2025-11-25'});
   assert.ok(init.result.capabilities.tools.listChanged);
-  assert.equal(init.result.serverInfo.version,'0.6.3');
+  assert.equal(init.result.serverInfo.version,'0.6.4');
   assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
   const clientsHere=[original,second,probe];
   for(const reply of await Promise.all(clientsHere.map(client=>client.call(2,'tools/list'))))
@@ -97,6 +118,20 @@ try {
     }
   }
   for(const result of await preflight) assert.match(result.stdout,/读回来源快照，已读取当前账号的 26 个工具/);
+  if (cached) {
+    for(let i=0;i<150 && cached.notices.length<2;i++) await delay(40);
+    assert.equal(cached.notices.length,2);
+    assert.deepEqual((await cached.call(3,'tools/list')).result.tools.map(t=>t.name),names);
+    const summary=await catalog();
+    assert.deepEqual(summary,{client_version:'0.6.4',source:'relay',tool_count:26,names:[...names].sort()});
+    const spec=await catalog('viewer_tool_0');
+    assert.deepEqual(spec.inputSchema,tools[3].inputSchema);
+    assert.equal(spec.description,tools[3].description);
+    await assert.rejects(catalog('not_visible'),/当前目录没有此工具/);
+    assert.equal(opened,1);
+    await cached.close();
+    console.log('PASS cached initialization without tools/list, passive diagnostic and permission-scoped schema lookup.');
+  }
   if (early) {
     // This client listed the public catalog before any relay existed. No call or relist wakes it.
     for (let i=0;i<80 && !early.notices.length;i++) await delay(50);
@@ -194,6 +229,10 @@ try {
     for (let i=0;i<30 && cold.notices.length===previousNotices;i++) await delay(40);
     assert.ok(cold.notices.length>previousNotices);
     assert.deepEqual((await cold.call(24,'tools/list')).result.tools.map(t=>t.name),bootstrap);
+    const reduced=await catalog();
+    assert.deepEqual(reduced.names,[...bootstrap].sort());
+    assert.equal(reduced.source,'bootstrap_relay');
+    await assert.rejects(catalog('viewer_tool_0'),/当前目录没有此工具/);
     console.log('PASS replacement granted 28 tools and disconnect restored only 3 public entries.');
     assert.equal(unknown.connection_stage,'waiting_for_result');assert.equal(unknown.outcome_unknown,true);
     assert.equal(unknown.not_started,undefined);assert.equal(unknown.reopen_command,undefined);assert.equal(opened,2);

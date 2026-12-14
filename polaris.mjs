@@ -30,6 +30,9 @@ try {
   } else if (action === 'pair' && (!args.length || (args.length === 1 && args[0] === '--reopen'))) {
     const {pair} = await import('./scripts/stdio.mjs');
     await pair(args[0] === '--reopen');
+  } else if (action === 'catalog' && [1,2].includes(args.length) && args[0]==='--json') {
+    const {catalogSummary} = await import('./scripts/stdio.mjs');
+    console.log(JSON.stringify(await catalogSummary(args[1])));
   } else if (action === 'config' && !args.length) {
     console.log(JSON.stringify({mcpServers: {'polaris-ontology': {command: process.execPath, args: [entry, 'serve']}}}, null, 2));
   } else if (['install', 'update'].includes(action)) {
@@ -40,7 +43,7 @@ try {
     console.log(url);
     if (!args.includes('--print')) await openBrowser(url);
   } else {
-    throw new Error('用法：node polaris.mjs [install|update] [codex|chatgpt|claude|workbuddy] [--print]，或使用 config / pair [--reopen] / serve。');
+    throw new Error('用法：node polaris.mjs [install|update] [codex|chatgpt|claude|workbuddy] [--print]，或使用 config / catalog --json [工具名] / pair [--reopen] / serve。');
   }
 } catch (error) {
   console.error(error.message);
