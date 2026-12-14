@@ -3,7 +3,7 @@ import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
-export const CLIENT_VERSION = '0.6.2';
+export const CLIENT_VERSION = '0.6.3';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
 export const MAX_CATALOG_BYTES = 1024 * 1024;
@@ -11,10 +11,10 @@ const MAX_RESULT = 8 * 1024 * 1024;
 const CONNECTION_TTL = 45000;
 const PAGE_RETENTION = 24 * 60 * 60 * 1000;
 const fail = (message, code = -32001) => Object.assign(new Error(message), {code});
-function callTimeout(queued) {
-  const message = queued ? '原连接页未领取请求。请切回该页后重试。如果已经关闭该页，请明确要求 Agent 重新打开连接页。' :
-    '请求已发给连接页，未在时限内收到结果。写操作的结果待确认，请先回读对应记录。';
-  return Object.assign(fail(message, -32004), {connectionStage:queued ? 'waiting_for_poll' : 'waiting_for_result'});
+function incompleteCall(queued, reason) {
+  const message = queued ? '原连接页未领取请求。请切回原页并重试。原页缺少配对信息或已关闭时，可以要求 Agent 重新打开。' :
+    '请求已发给连接页，执行结果待确认。写操作请先回读对应记录。';
+  return Object.assign(fail(reason ? reason+'。'+message : message, -32004), {connectionStage:queued ? 'waiting_for_poll' : 'waiting_for_result'});
 }
 
 async function readBody(request, limit) {
@@ -72,7 +72,11 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     if (reopen) lastReopen = now();
     pageOpened = true;
     openedAt = now();
-    try { await open(connectUrl); }
+    // A tab running an older page may ignore fragment-only navigation. A fresh public URL
+    // loads a document there too. Only the fragment carries the actual pairing parameters.
+    const pageUrl = new URL(connectUrl);
+    if (reopen) pageUrl.searchParams.set('reopen', randomUUID());
+    try { await open(pageUrl.href); }
     catch { pageOpened = false; lastReopen = null; throw fail('无法打开浏览器连接页。请检查本机默认浏览器设置后重试。'); }
   };
   const replaceCatalog = next => {
@@ -90,10 +94,11 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     missedPoll = false;
     clearTimeout(expiry);
     replaceCatalog(tools);
+    const queued = new Set(queue.map(job => job.id));
     queue = [];
     for (const waiter of discovery) waiter.reject(fail(message));
     if (waiter) { waiter.finish([]); waiter = null; }
-    for (const entry of [...pending.values()]) entry.reject(fail(message));
+    for (const [id, entry] of pending) entry.reject(incompleteCall(queued.has(id), message));
   };
   const heartbeat = () => {
     lastSeen = now();
@@ -164,7 +169,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       if (path === '/status' && request.method === 'GET') return send(200, {connected: connected(), identity, pending: pending.size});
       if (path === '/disconnect' && request.method === 'POST') {
         const body = await readBody(request, MAX_INPUT);
-        if (pairingId && body?.resume_id !== pairingId) return send(409, {error:'配对已变更'});
+        if ((body?.resume_id ?? null) !== pairingId) return send(409, {error:'配对已变更'});
         disconnect('Site 会话连接已断开');
         return send(200, {connected: false});
       }
@@ -175,7 +180,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         const jobs = queue.filter(job => {
           const entry = pending.get(job.id);
           if (entry && now() < entry.deadline && catalogNames.has(job.rpc.params.name)) return true;
-          entry?.reject(now() >= entry.deadline ? callTimeout(true) : fail('请求已不在当前账号的工具目录中', -32602));
+          entry?.reject(now() >= entry.deadline ? incompleteCall(true) : fail('请求已不在当前账号的工具目录中', -32602));
           return false;
         });
         queue = [];
@@ -199,7 +204,9 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         if (!Number.isInteger(body.status) || !body.body || body.body.jsonrpc !== '2.0' || body.body.id !== entry.rpcId) return send(400, {error: '返回内容不对应当前请求'});
         heartbeat();
         if ([401,403].includes(body.status)) {
-          disconnect('Site 已拒绝访问，请用获授权的账号重新登录连接');
+          const denied = 'Site 已拒绝访问，请用获授权的账号重新登录连接';
+          entry.reject(fail(denied));
+          disconnect(denied);
         } else if (body.status !== 200) entry.reject(fail('云端调用失败（HTTP ' + body.status + '）', -32002));
         else entry.resolve(body.body);
         return send(200, {received: true});
@@ -250,7 +257,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       signal?.throwIfAborted();
       if (rpc?.method !== 'tools/call' || typeof rpc.params?.name !== 'string') throw fail('工具调用无效', -32602);
       if (Buffer.byteLength(JSON.stringify(rpc)) > MAX_RPC_BYTES) throw fail('调用参数过大', -32602);
-      if (missedPoll && pairingId && !connected()) throw callTimeout(true);
+      if (missedPoll && pairingId && !connected()) throw incompleteCall(true);
       if (!connected() && !pairingId) {
         const message = pageOpened ? '已有 Polaris 连接页。请回到原页，点击“连接本机 Agent”并保留该页。' :
           '请在当前用户的本机终端运行插件的 pair 命令，在 Polaris 页面点击“连接本机 Agent”。';
@@ -271,7 +278,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         const timer = setTimeout(() => {
           const queued = queue.some(job => job.id === id);
           if (queued) missedPoll = true;
-          pending.get(id)?.reject(callTimeout(queued));
+          pending.get(id)?.reject(incompleteCall(queued));
         }, timeoutMs);
         pending.set(id, {rpcId: rpc.id, deadline:now()+timeoutMs, resolve: finish(resolve), reject: finish(reject)});
         signal?.addEventListener('abort',abort,{once:true});

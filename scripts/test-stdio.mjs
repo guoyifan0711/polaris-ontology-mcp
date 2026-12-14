@@ -51,15 +51,22 @@ const opening=new Promise(resolve=>{firstOpen=resolve;});
 let listening;
 const ready=new Promise(resolve=>{listening=resolve;});
 let clock=Date.now();
+const bootstrap=['polaris_source_status','polaris_catalog','polaris_query'];
+const early=process.platform==='win32' ? start(true) : null;
+if (early) {
+  await early.call(1,'initialize',{protocolVersion:'2025-11-25'});
+  assert.deepEqual((await early.call(2,'tools/list')).result.tools.map(t=>t.name),bootstrap);
+  assert.deepEqual(early.notices,[]);
+  assert.equal(opened,0);
+}
 const host=startHost({now:()=>clock,open:async url=>{opened++;firstOpen(url);}}, {signal:stop.signal,onListening:listening});
 try {
   await ready;
   const original=start(true), second=start(), probe=start();
   const init=await original.call(1,'initialize',{protocolVersion:'2025-11-25'});
   assert.ok(init.result.capabilities.tools.listChanged);
-  assert.equal(init.result.serverInfo.version,'0.6.2');
+  assert.equal(init.result.serverInfo.version,'0.6.3');
   assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
-  const bootstrap=['polaris_source_status','polaris_catalog','polaris_query'];
   const clientsHere=[original,second,probe];
   for(const reply of await Promise.all(clientsHere.map(client=>client.call(2,'tools/list'))))
     assert.deepEqual(reply.result.tools.map(t=>t.name),bootstrap);
@@ -90,6 +97,15 @@ try {
     }
   }
   for(const result of await preflight) assert.match(result.stdout,/读回来源快照，已读取当前账号的 26 个工具/);
+  if (early) {
+    // This client listed the public catalog before any relay existed. No call or relist wakes it.
+    for (let i=0;i<80 && !early.notices.length;i++) await delay(50);
+    assert.deepEqual(early.notices,['notifications/tools/list_changed']);
+    assert.deepEqual((await early.call(3,'tools/list')).result.tools.map(t=>t.name),names);
+    assert.equal(opened,1);
+    await early.close();
+    console.log('PASS pre-pair client refreshed its catalog without a call, page launch, or restart.');
+  }
   for(const reply of await Promise.all(clientsHere.map(client=>client.call(20,'tools/list'))))
     assert.deepEqual(reply.result.tools.map(tool=>tool.name),names);
   assert.ok(!names.includes('polaris_access_config'));
@@ -124,11 +140,12 @@ try {
     assert.equal(missing.pairing_state,'unpaired');
     assert.ok(missing.pair_command.includes(entry));
     assert.deepEqual((await cold.call(7,'ping')).result,{});
+    assert.deepEqual((await cold.call(9,'tools/list')).result.tools.map(t=>t.name),bootstrap);
   }
 
   const newPage=new Promise(resolve=>{firstOpen=resolve;});
   const newHostReady=new Promise(resolve=>{listening=resolve;});
-  replacement=startHost({open:async url=>{opened++;firstOpen(url);}},{signal:replacementStop.signal,onListening:listening});
+  replacement=startHost({timeoutMs:1800,open:async url=>{opened++;firstOpen(url);}},{signal:replacementStop.signal,onListening:listening});
   await newHostReady;
   cold ??= start();
   assert.deepEqual((await cold.call(2,'tools/list')).result.tools.map(t=>t.name),bootstrap);
@@ -138,7 +155,16 @@ try {
   const freshBase='http://127.0.0.1:'+params2.get('port');
   const freshHeaders={Origin:SITE_ORIGIN,Authorization:'Bearer '+params2.get('key'),'Content-Type':'application/json'};
   assert.equal((await (await fetch(freshBase+'/status',{headers:freshHeaders})).json()).identity,null);
-  const grant=await fetch(freshBase+'/ready',{method:'POST',headers:freshHeaders,body:JSON.stringify({...approval,consent_id:crypto.randomUUID()})});
+  if (process.platform==='win32') {
+    const waiting=(await cold.call(21,'tools/call',{name:'polaris_source_status',arguments:{}})).result.structuredContent;
+    assert.equal(waiting.pairing_state,'awaiting_consent');
+    assert.ok(waiting.reopen_command.includes(entry));
+    assert.ok(waiting.reopen_command.endsWith(' pair --reopen'));
+    assert.equal(waiting.reopen_requires_user_request,true);
+    assert.equal(opened,2);
+  }
+  const restoredTools=tools.concat(['viewer_tool_23','viewer_tool_24'].map(name=>({name,inputSchema:{type:'object'}})));
+  const grant=await fetch(freshBase+'/ready',{method:'POST',headers:freshHeaders,body:JSON.stringify({...approval,tools:restoredTools,consent_id:crypto.randomUUID()})});
   assert.equal(grant.status,200);
   freshHeaders['X-Polaris-Pairing']=(await grant.json()).resume_id;
   const replyNext=async(field,value)=>{
@@ -148,11 +174,30 @@ try {
   };
   await replyNext('source_snapshot','replacement-fixture');
   await recovery;
-  assert.equal((await cold.call(3,'tools/list')).result.tools.length,names.length);
+  assert.deepEqual((await cold.call(3,'tools/list')).result.tools.map(t=>t.name),restoredTools.map(t=>t.name));
   const reread=cold.call(8,'tools/call',{name:'polaris_query',arguments:{object_type:'Offer'}});
   await replyNext('items',[{code:'DEMO-7001'}]);
   assert.equal((await reread).result.structuredContent.items[0].code,'DEMO-7001');
   assert.equal(opened,2);
+  if (process.platform==='win32') {
+    const missed=(await cold.call(22,'tools/call',{name:'polaris_source_status',arguments:{}})).result.structuredContent;
+    assert.equal(missed.code,-32004);assert.equal(missed.not_started,true);
+    assert.equal(missed.connection_stage,'waiting_for_poll');assert.equal(missed.pair_command,undefined);
+    assert.ok(missed.reopen_command.includes(entry));assert.ok(missed.reopen_command.endsWith(' pair --reopen'));
+    assert.equal(missed.reopen_requires_user_request,true);assert.equal(opened,2);
+    const previousNotices=cold.notices.length;
+    const dispatched=cold.call(23,'tools/call',{name:'viewer_tool_0',arguments:{}});
+    const [claimed]=(await (await fetch(freshBase+'/poll',{headers:freshHeaders})).json()).jobs;
+    assert.equal(claimed.rpc.params.name,'viewer_tool_0');
+    await fetch(freshBase+'/disconnect',{method:'POST',headers:freshHeaders,body:JSON.stringify({resume_id:freshHeaders['X-Polaris-Pairing']})});
+    const unknown=(await dispatched).result.structuredContent;
+    for (let i=0;i<30 && cold.notices.length===previousNotices;i++) await delay(40);
+    assert.ok(cold.notices.length>previousNotices);
+    assert.deepEqual((await cold.call(24,'tools/list')).result.tools.map(t=>t.name),bootstrap);
+    console.log('PASS replacement granted 28 tools and disconnect restored only 3 public entries.');
+    assert.equal(unknown.connection_stage,'waiting_for_result');assert.equal(unknown.outcome_unknown,true);
+    assert.equal(unknown.not_started,undefined);assert.equal(unknown.reopen_command,undefined);assert.equal(opened,2);
+  }
   console.log('PASS shared page survived client restart and backgrounding; after host replacement the Windows client read the Offer again with one explicit new consent.');
 } finally {
   await Promise.all(clients.map(client=>client.close()));

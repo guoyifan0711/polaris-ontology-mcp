@@ -11,7 +11,9 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 首次从当前注册的插件调用 `polaris_source_status`。若返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。请用户在该页点击“连接本机 Agent”并保留页面。命令读回来源快照后，在原聊天读取 guide 和一笔可见业务记录。等待同一配对操作完成，避免并行重试安装或配对。
 
-若看到 `awaiting_consent` 或 `waiting_for_poll`，请用户将原页切回前台，再从同一插件读来源状态。仅当用户确认原页已关闭并要求重开时，在同一安装目录执行一次 `node polaris.mjs pair --reopen`。若报告 `waiting_for_result`，先回读原记录确认写入结果。遇到 Windows 权限错误请报告具体资源和错误码。首次发现的三个只读入口可以用于来源、指南和 Offer 实读。用户需要其他授权工具且旧聊天缓存了这三个入口时，请在保留配对页的情况下开新聊天。
+若看到 `awaiting_consent` 或 `waiting_for_poll`，请用户将原页切回前台，再从同一插件读来源状态。原页缺少配对信息、失效或已关闭时，用户可在连接页复制重连请求。收到用户明确重开请求后，优先执行当前插件给出的 `reopen_command` 一次，较早版本使用同一安装目录的 `node polaris.mjs pair --reopen`。若报告 `waiting_for_result`，先回读原记录确认写入结果。遇到 Windows 权限错误请报告具体资源和错误码。
+
+配对前只显示三个基础入口。配对完成后先让宿主重新获取 `tools/list`，按这个账号的实际权限选择工具。指南只解释用法。若来源与指南可读、新读取的目录完整、旧聊天仍只显示三个入口，请保留配对页，刷新宿主工具目录或新开聊天。不要反复配对，也不要借通用查询代发未显示的付费或写入请求。
 
 首次使用先调用 `polaris_catalog(section="guide")`，按返回的 `agent_guide` 选择查询流程和问题范例；不要求用户知道内部字段或工具名。已缓存定义时核对版本，规则从当前云端获取。仅需要原始 OWL 或形式定义时，再读 `section="semantics"` 或 `format="turtle"`。
 

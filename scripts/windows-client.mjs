@@ -20,6 +20,44 @@ function interrupted(method) {
 // explicit pair command owns the relay; an inventory probe never starts one.
 export function windowsClient(bootstrap, changed) {
   let current, opening, closed=false;
+  let listed=false, waiting=false, retry, delayMs=200, refreshing;
+  function subscribed() {
+    waiting=false;
+    clearTimeout(retry);
+    retry=undefined;
+    delayMs=200;
+  }
+  // A chat may ask for tools before the user's explicit pair process exists.
+  // Passively attach to that process, never create a relay or replay a tools/call.
+  function watch() {
+    if (closed || !waiting || retry) return;
+    retry=setTimeout(async()=>{
+      retry=undefined;
+      if (!waiting || closed) return;
+      try {
+        const peer=await host();
+        if (peer) await refresh(peer);
+      } catch { /* A later user call reports connection and permission errors. */ }
+      watch();
+    },delayMs);
+    retry.unref();
+    delayMs=Math.min(delayMs*2,5000);
+  }
+  async function refresh(peer) {
+    if (!waiting || closed || current!==peer || refreshing===peer) return;
+    refreshing=peer;
+    try {
+      // The relay may already have received consent before initialize subscribed.
+      const {result}=await peer.request('tools/list',{});
+      if (closed || current!==peer || !waiting || !Array.isArray(result?.tools)) return;
+      subscribed();
+      if (JSON.stringify(result.tools)!==JSON.stringify(bootstrap)) changed();
+    } catch { /* Keep waiting for a healthy local session. */ }
+    finally {
+      if (refreshing===peer) refreshing=undefined;
+      watch();
+    }
+  }
   async function attach() {
     const socket=await connectExistingHost();
     if (!socket || closed) { socket?.destroy(); return null; }
@@ -42,19 +80,27 @@ export function windowsClient(bootstrap, changed) {
     const peer={socket,request};
     socket.on('error',()=>socket.destroy());
     socket.once('close',()=>{
-      if (current===peer) current=null;
+      const attached=current===peer;
+      if (attached) current=null;
       for (const {method,reject,timer} of replies.values()) {
         clearTimeout(timer);
         reject(interrupted(method));
       }
       replies.clear();
       lines.close();
-      if (!closed) changed();
+      if (attached && listed && !closed) {
+        if (!waiting) changed();
+        waiting=true;
+        watch();
+      }
     });
     lines.on('line',line=>{
       let msg;
       try { msg=JSON.parse(line); } catch { socket.destroy();return; }
-      if (msg.method==='notifications/tools/list_changed') { changed();return; }
+      if (msg.method==='notifications/tools/list_changed') {
+        if (current===peer && !closed) { subscribed();changed(); }
+        return;
+      }
       const entry=replies.get(msg.id);
       if (entry) { clearTimeout(entry.timer);replies.delete(msg.id);entry.resolve(msg); }
     });
@@ -79,10 +125,14 @@ export function windowsClient(bootstrap, changed) {
         if (!peer) throw needsPair();
         const response=await peer.request('tools/list',{});
         if (response.error) throw Object.assign(new Error(response.error.message),{code:response.error.code});
+        listed=true;
+        if (current===peer && !peer.socket.destroyed) subscribed();
         return response.result;
       } catch {
         // A disappearing or inaccessible relay cannot prevent public tool discovery.
         // A real call still reports the specific connection or permission error.
+        listed=waiting=true;
+        watch();
         return {tools:bootstrap};
       }
     },
@@ -91,10 +141,19 @@ export function windowsClient(bootstrap, changed) {
       const peer=await host();
       signal.throwIfAborted();
       if (!peer) throw needsPair();
+      if (waiting) void refresh(peer);
       const response=await peer.request('tools/call',rpc.params);
-      if (response.result?.isError && response.result.structuredContent?.pairing_state==='unpaired') throw needsPair();
+      const detail=response.result?.isError && response.result.structuredContent;
+      if (detail?.pairing_state==='unpaired') throw needsPair();
+      if (detail?.pairing_state==='awaiting_consent' || (detail?.connection_stage==='waiting_for_poll' && detail.not_started===true)) {
+        // Keep a normal probe passive. Only a user's explicit request authorizes a new page.
+        const command=pairCommand+' --reopen';
+        const message=detail.error+' 原页无法恢复且用户要求重开时，在本机执行 '+command+'。';
+        return {...response,id:rpc.id,result:{...response.result,content:[{type:'text',text:message}],
+          structuredContent:{...detail,error:message,reopen_command:command,reopen_requires_user_request:true}}};
+      }
       return {...response,id:rpc.id};
     },
-    close() { closed=true;current?.socket.destroy(); },
+    close() { closed=true;subscribed();current?.socket.destroy(); },
   };
 }

@@ -4,7 +4,7 @@ import {request as httpRequest} from 'node:http';
 import {createSessionRelay, MAX_RPC_BYTES, MAX_CATALOG_BYTES, SITE_ORIGIN} from './session-relay.mjs';
 
 const {tools} = JSON.parse(await readFile(new URL('../tool-catalog.json', import.meta.url)));
-let opened = 0;
+let opened = 0, lastOpened;
 let schemaUpdates = 0;
 const cloudTools = structuredClone(tools);
 const descriptor = name => ({name, inputSchema:{type:'object'}});
@@ -14,7 +14,7 @@ const viewer = {protocol:2, email:'viewer@example.test', subject:'viewer-subject
 const owner = {protocol:2, email:'owner@example.test', subject:'owner-subject'};
 cloudTools[0].inputSchema.properties = {test_marker: {type: 'string'}};
 let clock = Date.now();
-const relay = await createSessionRelay({tools, now:()=>clock, timeoutMs: 800, pollMs: 35, open: async () => { opened++; }, onToolsChanged: () => { schemaUpdates++; }});
+const relay = await createSessionRelay({tools, now:()=>clock, timeoutMs: 800, pollMs: 35, open: async url => { opened++; lastOpened=new URL(url); }, onToolsChanged: () => { schemaUpdates++; }});
 const target = 'http://127.0.0.1:' + relay.port;
 const key = new URLSearchParams(relay.connectUrl.split('#')[1]).get('key');
 const headers = {Origin: SITE_ORIGIN, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'};
@@ -160,7 +160,11 @@ try {
   clock+=8*60_000;
   const requestedReopen=Promise.all([relay.discover(undefined,true),relay.discover(undefined,true)]);
   assert.equal(opened,opensBeforeIdle+1);
+  assert.deepEqual([...lastOpened.searchParams.keys()],['reopen']);
+  assert.ok(lastOpened.searchParams.get('reopen'));assert.ok(!lastOpened.search.includes(key));
+  assert.equal(lastOpened.hash,new URL(relay.connectUrl).hash);
   assert.equal(relay.status().identity,null);
+  assert.equal((await call('/disconnect',{resume_id:fresh.resume_id},freshHeaders)).status,409,'a late pagehide must not cancel the new consent');
   assert.equal((await call('/ready',{...approval,resume_id:fresh.resume_id},freshHeaders)).status,409);
   const reconsent=await (await call('/ready',{...approval,consent_id:crypto.randomUUID()})).json();
   await requestedReopen;
@@ -171,6 +175,14 @@ try {
   const checkedReply={jsonrpc:'2.0',id:207,result:{verified:true}};
   await call('/result',{id:recoveredJobs[0].id,status:200,body:checkedReply},newHeaders);
   assert.deepEqual(await checked,checkedReply);
+  const deliveredAtClose=statusCall(208).catch(error=>error);
+  const [lastJob]=(await (await call('/poll',undefined,newHeaders)).json()).jobs;
+  assert.equal(lastJob.rpc.id,208);
+  const queuedAtClose=statusCall(209).catch(error=>error);
+  assert.equal(relay.status().pending,2);
+  assert.equal((await call('/disconnect',{resume_id:reconsent.resume_id},newHeaders)).status,200);
+  assert.equal((await deliveredAtClose).connectionStage,'waiting_for_result');
+  assert.equal((await queuedAtClose).connectionStage,'waiting_for_poll');
   console.log('PASS cold reads open zero pages; concurrent pair opens one; retries, stale reads and resuming the original page add zero; an explicit reopen adds one. Delivered calls are never replayed.');
   console.log('Relay origin, host, token, pairing, concurrency, timeout, denial, replay and byte-identical response checks passed.');
 } finally { await relay.close(); }
