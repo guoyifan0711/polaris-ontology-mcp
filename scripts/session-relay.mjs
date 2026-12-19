@@ -1,9 +1,10 @@
 import {createServer} from 'node:http';
 import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {verifiedProof, windowsDeviceProof} from './device-proof.mjs';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
-export const CLIENT_VERSION = '0.7.0';
+export const CLIENT_VERSION = '0.7.1';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
 export const MAX_CATALOG_BYTES = 1024 * 1024;
@@ -75,10 +76,11 @@ export function openBrowser(url) {
 
 export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs, queueMs = timeoutMs ?? QUEUE_MS,
   idlePollMs = Math.min(6000,queueMs), pollMs = 20000, open = openBrowser, onToolsChanged = () => {},
-  now = () => performance.now()} = {}) {
+  now = () => performance.now(), deviceProof = windowsDeviceProof} = {}) {
   const secret = randomBytes(32).toString('hex');
   const pending = new Map();
   let concurrent = false;
+  let proving = false;
   let idleTimer;
   let waiter = null;
   let identity = null;
@@ -200,7 +202,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     };
     if (!sameHost || !sameOrigin) return send(403, {error: '请求来源无效'});
     const path = request.url;
-    if (!['/ready','/poll','/progress','/result','/disconnect','/status'].includes(path)) return send(404, {error: '路径不存在'});
+    if (!['/ready','/poll','/progress','/result','/disconnect','/status','/device-proof'].includes(path)) return send(404, {error: '路径不存在'});
     if (request.method === 'OPTIONS') {
       response.writeHead(204, {
         'Access-Control-Allow-Origin': origin,
@@ -220,6 +222,32 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     };
     if (closing) return reportExit();
     try {
+      if (path === '/device-proof') {
+        if (request.method !== 'POST') return send(405, {error:'请求方法无效'});
+        if (origin !== SITE_ORIGIN) return send(403, {error:'请求来源无效'});
+        // An initial pairing has only the fragment bearer. Once connected,
+        // only the active, still valid page may request a device signature.
+        const grant = pairingId;
+        const currentPage = () => !closing && pairingId === grant && (identity ?
+          grant && connected() && request.headers['x-polaris-pairing'] === grant :
+          request.headers['x-polaris-pairing'] === undefined);
+        if (!currentPage()) return send(409, {error:'配对已变更'});
+        const body = await readBody(request,256);
+        if (typeof body?.challenge !== 'string' || !/^[a-f0-9]{64}$/.test(body.challenge) ||
+            typeof body.enroll !== 'boolean' || Object.keys(body).length !== 2)
+          return send(400, {error:'设备验证请求无效'});
+        if (!currentPage()) return send(409, {error:'配对已变更'});
+        const unavailable = {available:false};
+        if (proving) return send(200, unavailable);
+        proving = true;
+        try {
+          const message = Buffer.from(JSON.stringify(['polaris-device-v1',origin,String(address.port),secret,body.challenge]),'utf8');
+          const proof = verifiedProof(message,await deviceProof(message,body.enroll));
+          if (!currentPage()) return send(409, {error:'配对已变更'});
+          return send(200, proof ?? unavailable);
+        } catch { return send(200, unavailable); }
+        finally { proving = false; }
+      }
       if (path === '/ready' && request.method === 'POST') {
         const body = await readBody(request, MAX_CATALOG_BYTES);
         if (body?.protocol !== 2) return send(400, {error: '连接页尚未更新，请重新打开 Polaris 连接页'});
@@ -364,8 +392,8 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       if (Buffer.byteLength(JSON.stringify(rpc)) > MAX_RPC_BYTES) throw fail('调用参数过大', -32602);
       if (missedPoll && pairingId && !connected() && !hasDispatched()) throw incompleteCall(true);
       if (!connected() && !pairingId) {
-        const message = pageOpened ? '已有 Polaris 连接页。请回到原页，点击“连接本机 Agent”并保留该页。' :
-          '请在当前用户的本机终端运行插件的 pair 命令，在 Polaris 页面点击“连接本机 Agent”。';
+        const message = pageOpened ? '已有 Polaris 连接页。请保留原页，若页面提示，再点击“连接本机 Agent”。' :
+          '请在当前用户的本机终端运行插件的 pair 命令。若页面提示，再点击“连接本机 Agent”。';
         throw Object.assign(fail(message),{pairingState:pageOpened ? 'awaiting_consent' : 'unpaired'});
       }
       if (!catalogNames.has(rpc.params.name)) throw fail('当前账号的工具目录中没有该工具', -32602);

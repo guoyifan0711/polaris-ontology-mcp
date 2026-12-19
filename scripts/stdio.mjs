@@ -42,7 +42,7 @@ function serveClient(inputStream, output, session, listeners) {
         serverInfo:{name:'polaris ontology',version:CLIENT_VERSION},
         // The Codex plugin budget counts this namespace text once per tool.
         instructions:codex ? '先查 polaris_source_status。confirmation_url 须本人亲自在网页确认。' :
-          '先调用 polaris_source_status。若返回 pair_command，请 Agent 在当前用户的本机终端执行一次，请用户在浏览器确认并保留连接页。若收到 reopen_command，请在用户明确要求重新打开配对页后执行一次。已送达但结果未知的写入先读回原记录。配对后请响应 tools/list_changed 重新读取 tools/list，按账号权限发现工具。在原聊天读取来源状态、polaris_catalog(section="guide") 和一条可见记录。写入前核对版本并在写入后回读。申请删除只能提供 confirmation_url，由有权限的人亲自在网页确认删除。',
+          '先调用 polaris_source_status。若返回 pair_command，请 Agent 在当前用户的本机终端执行一次，保留连接页，仅在页面提示时请用户确认。是否记住设备由用户本人选择。若收到 reopen_command，请在用户明确要求重新打开配对页后执行一次。已送达但结果未知的写入先读回原记录。配对后请响应 tools/list_changed 重新读取 tools/list，按账号权限发现工具。在原聊天读取来源状态、polaris_catalog(section="guide") 和一条可见记录。写入前核对版本并在写入后回读。申请删除只能提供 confirmation_url，由有权限的人亲自在网页确认删除。',
       });
     } else if (input.method === 'ping') result({});
     else if (input.method === 'tools/list') {
@@ -157,7 +157,7 @@ export async function pair(reopen=false) {
   let retriedAfterMissedPoll=false;
   const requestPair=()=>socket.write(JSON.stringify({jsonrpc:'2.0',id:'pair',method:'tools/list',params:{_meta:{polarisPair:true,polarisReopen:reopen}}})+'\n');
   try {
-    console.error('请在 Polaris 浏览器连接页确认当前账号，然后保留该页。');
+    console.error('正在等待 Polaris 连接页验证。请保留该页，仅在页面提示时确认账号并连接。');
     requestPair();
     for await (const line of lines) {
       const reply = JSON.parse(line);

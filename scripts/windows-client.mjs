@@ -9,7 +9,7 @@ const pairCommand = '& ' + psQuote(process.execPath) + ' ' + psQuote(pairEntry) 
 
 function needsPair() {
   return Object.assign(new Error('请让 Agent 在当前用户的本机终端运行一次 ' + pairCommand +
-    '。在 Polaris 连接页点击“连接本机 Agent”并保留该页，完成后在原聊天重试。'), {code:-32001,pairCommand,pairingState:'unpaired'});
+    '。保留 Polaris 连接页，若页面提示，再点击“连接本机 Agent”。连接完成后在原聊天重试。'), {code:-32001,pairCommand,pairingState:'unpaired'});
 }
 
 function interrupted(method) {
