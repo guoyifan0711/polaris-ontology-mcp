@@ -1,6 +1,7 @@
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {connectExistingHost} from './shared-session.mjs';
+import {pipeCallTimeout} from './session-relay.mjs';
 
 const psQuote = value => "'" + value.replaceAll("'", "''") + "'";
 const pairEntry = fileURLToPath(new URL('../polaris.mjs',import.meta.url));
@@ -80,7 +81,7 @@ export function windowsClient(bootstrap, changed) {
           replies.delete(id);
           reject(interrupted(method));
           if (method==='initialize') socket.destroy();
-        },method==='tools/call' ? 35000 : 2000);
+        },method==='tools/call' ? pipeCallTimeout(params?.name) : 2000);
         replies.set(id,{resolve,reject,method,timer});
         socket.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n',error=>{ if (error) socket.destroy(); });
       });

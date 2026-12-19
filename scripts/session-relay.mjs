@@ -3,14 +3,40 @@ import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
-export const CLIENT_VERSION = '0.6.4';
+export const CLIENT_VERSION = '0.7.0';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
 export const MAX_CATALOG_BYTES = 1024 * 1024;
 const MAX_RESULT = 8 * 1024 * 1024;
 const CONNECTION_TTL = 45000;
 const PAGE_RETENTION = 24 * 60 * 60 * 1000;
+const MAX_PENDING = 4;
+const QUEUE_MS = 30000;
+const STAGES = ['claimed', 'processing', 'serializing', 'returning'];
+const resultBudget = name => typeof name === 'string' && name.startsWith('polaris_paid_creator_') ? 130000 : 55000;
+// Allow both phases, including receipt archiving, to finish on the relay first.
+export const pipeCallTimeout = name => QUEUE_MS + resultBudget(name) + 5000;
+const elapsed = (start, end) => Math.max(0, Math.round(end - start));
+function transportTiming(entry, end, receipt) {
+  const timing = {
+    relay_ms:elapsed(entry.enqueued, end),
+    local_queue_ms:elapsed(entry.enqueued, entry.sent ?? end),
+  };
+  if (entry.sent !== undefined) timing.browser_ms=elapsed(entry.sent, end);
+  if (entry.job.progress && entry.claimed !== undefined) timing.claim_ms=elapsed(entry.sent, entry.claimed);
+  if (entry.stage) timing.last_stage=entry.stage;
+  if (!receipt) return timing;
+  timing.result_receive_ms=elapsed(receipt.start, end);
+  const measured = receipt.body.timing;
+  for (const key of ['browser_queue_ms','remote_ms','serialize_ms','server_ms','admission_ms','release_ms']) {
+    const ms = key === 'server_ms' ?
+      receipt.body.body.result?._meta?.['polaris/performance']?.server_ms ?? measured?.[key] : measured?.[key];
+    if (Number.isFinite(ms) && ms >= 0 && ms <= 180000) timing[key]=Math.round(ms);
+  }
+  return timing;
+}
 const fail = (message, code = -32001) => Object.assign(new Error(message), {code});
+const busy = () => Object.assign(fail('当前调用较多，本次请求尚未执行。请等待已有调用完成。', -32003), {connectionStage:'waiting_for_capacity'});
 function incompleteCall(queued, reason) {
   const message = queued ? '原连接页未领取请求。请切回原页并重试。原页缺少配对信息或已关闭时，可以要求 Agent 重新打开。' :
     '请求已发给连接页，执行结果待确认。写操作请先回读对应记录。';
@@ -47,10 +73,13 @@ export function openBrowser(url) {
   });
 }
 
-export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs = 30000, pollMs = 20000, open = openBrowser, onToolsChanged = () => {}, now = Date.now} = {}) {
+export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs, queueMs = timeoutMs ?? QUEUE_MS,
+  idlePollMs = Math.min(6000,queueMs), pollMs = 20000, open = openBrowser, onToolsChanged = () => {},
+  now = () => performance.now()} = {}) {
   const secret = randomBytes(32).toString('hex');
   const pending = new Map();
-  let queue = [];
+  let concurrent = false;
+  let idleTimer;
   let waiter = null;
   let identity = null;
   let pairingId = null;
@@ -67,6 +96,47 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
   let catalogNames = new Set(tools.map(tool => tool.name));
   let expiry;
   const connected = () => identity !== null && now() - lastSeen < CONNECTION_TTL;
+  const legacyDelivery = entry => entry.claimed !== undefined && !entry.job.progress;
+  const hasDispatched = () => [...pending.values()].some(entry => entry.sent !== undefined);
+  // A legacy page cannot poll while forwarding a call. A queue behind work is
+  // capacity pressure, not evidence of a lost page. Never discard its grant.
+  const watchForPoll = () => {
+    if (!pending.size || hasDispatched()) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    } else if (!idleTimer) {
+      idleTimer = setTimeout(() => {
+        idleTimer = undefined;
+        if (hasDispatched()) return;
+        missedPoll = true;
+        for (const entry of pending.values()) entry.reject(incompleteCall(true));
+      }, idlePollMs);
+    }
+  };
+  // Keep admission in insertion order, with exactly one dispatch point for
+  // queued calls and calls arriving during a long poll. No requeue on loss.
+  const takeJobs = () => {
+    const jobs = [];
+    for (const entry of pending.values()) {
+      if (entry.sent !== undefined) continue;
+      if (now() >= entry.deadline) { entry.expire(); continue; }
+      if (!catalogNames.has(entry.job.rpc.params.name)) {
+        entry.reject(fail('请求已不在当前账号的工具目录中', -32602));
+        continue;
+      }
+      entry.sent = now();
+      if (concurrent) {
+        // A capable page must await the claimed acknowledgement before execution.
+        // Time waiting for its scheduler remains inside the original queue cap.
+        entry.job.progress = true;
+        entry.job.execution_timeout_ms = entry.budget;
+      } else entry.start();
+      jobs.push(entry.job);
+      if (!concurrent) break;
+    }
+    watchForPoll();
+    return jobs;
+  };
   const prompt = async reopen => {
     if (pageOpened && (!reopen || (lastReopen !== null && now() - lastReopen < 30000))) return;
     if (reopen) lastReopen = now();
@@ -85,7 +155,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     catalogNames = new Set(next.map(tool => tool.name));
     onToolsChanged();
   };
-  const disconnect = message => {
+  const disconnect = (message, {retainLegacyResults=false}={}) => {
     identity = null;
     pairingId = null;
     pageOpened = false;
@@ -94,17 +164,25 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     missedPoll = false;
     clearTimeout(expiry);
     replaceCatalog(tools);
-    const queued = new Set(queue.map(job => job.id));
-    queue = [];
+    concurrent = false;
     for (const waiter of discovery) waiter.reject(fail(message));
     if (waiter) { waiter.finish([]); waiter = null; }
-    for (const [id, entry] of pending) entry.reject(incompleteCall(queued.has(id), message));
+    for (const entry of pending.values()) {
+      // A serial page cannot heartbeat while awaiting its response. Expiring a
+      // non-resumable grant still removes the account and authorized catalog.
+      if (retainLegacyResults && legacyDelivery(entry) && now() < entry.deadline) {
+        entry.returnOnly = true;
+        continue;
+      }
+      entry.reject(incompleteCall(entry.sent === undefined, message));
+    }
   };
   const heartbeat = () => {
     lastSeen = now();
     missedPoll = false;
     clearTimeout(expiry);
-    if (!pairingId) expiry = setTimeout(() => disconnect('Site 会话连接已超时，请重新连接'), CONNECTION_TTL).unref();
+    if (!pairingId) expiry = setTimeout(() => disconnect('Site 会话连接已超时，请重新连接',
+      {retainLegacyResults:true}), CONNECTION_TTL).unref();
   };
   const server = createServer(async (request, response) => {
     const address = server.address();
@@ -122,7 +200,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     };
     if (!sameHost || !sameOrigin) return send(403, {error: '请求来源无效'});
     const path = request.url;
-    if (!['/ready','/poll','/result','/disconnect','/status'].includes(path)) return send(404, {error: '路径不存在'});
+    if (!['/ready','/poll','/progress','/result','/disconnect','/status'].includes(path)) return send(404, {error: '路径不存在'});
     if (request.method === 'OPTIONS') {
       response.writeHead(204, {
         'Access-Control-Allow-Origin': origin,
@@ -155,16 +233,21 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         if (body.resume_id !== undefined && (!pairingId || body.resume_id !== pairingId))
           return send(409, {error: '原配对已结束，请重新连接'});
         if (pairingId && (body.resume_id ?? body.consent_id) !== pairingId) return send(409, {error: '已有连接页正在使用本机 Agent'});
+        for (const entry of pending.values()) {
+          if (entry.returnOnly) entry.reject(incompleteCall(false,'原连接已被替换'));
+        }
         if (body.idle_recovery === true && !identity) {
           // Allow an explicit consent to survive a lost first acknowledgement.
           pairingId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.consent_id || '') ? body.consent_id : randomUUID();
         }
         if (!connected() && waiter) waiter.finish([]);
         identity = {email, subject};
+        concurrent = body.concurrent === true;
         heartbeat();
         replaceCatalog(next);
         for (const waiter of discovery) waiter.resolve(next);
-        return send(200, {connected: true, client_version:CLIENT_VERSION, ...(pairingId ? {resume_id:pairingId} : {})});
+        return send(200, {connected:true, client_version:CLIENT_VERSION, progress:true, max_pending:MAX_PENDING,
+          ...(pairingId ? {resume_id:pairingId} : {})});
       }
       if (path === '/status' && request.method === 'GET') return send(200, {connected: connected(), identity, pending: pending.size});
       if (path === '/disconnect' && request.method === 'POST') {
@@ -174,18 +257,14 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         return send(200, {connected: false});
       }
       if (pairingId && request.headers['x-polaris-pairing'] !== pairingId) return send(409, {error:'配对已变更'});
-      if (!connected()) return send(409, pairingId ? {code:'resume_required',error:'请恢复当前关联的 Site 会话'} : {error: '请先完成 Site 会话连接'});
+      const inactive = () => send(409, pairingId ? {code:'resume_required',error:'请恢复当前关联的 Site 会话'} : {error: '请先完成 Site 会话连接'});
+      const returning = path === '/result' && request.method === 'POST';
+      if (!connected() && !(returning && [...pending.values()].some(legacyDelivery))) return inactive();
       if (path === '/poll' && request.method === 'GET') {
         heartbeat();
-        const jobs = queue.filter(job => {
-          const entry = pending.get(job.id);
-          if (entry && now() < entry.deadline && catalogNames.has(job.rpc.params.name)) return true;
-          entry?.reject(now() >= entry.deadline ? incompleteCall(true) : fail('请求已不在当前账号的工具目录中', -32602));
-          return false;
-        });
-        queue = [];
-        if (jobs.length) return send(200, {jobs});
         if (waiter) waiter.finish([]);
+        const jobs = takeJobs();
+        if (jobs.length) return send(200, {jobs});
         const current = {finish: jobs => {
           clearTimeout(timer);
           if (waiter === current) waiter = null;
@@ -197,17 +276,43 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         response.once('close', () => { clearTimeout(timer); if (waiter === current) waiter = null; });
         return;
       }
-      if (path === '/result' && request.method === 'POST') {
-        const body = await readBody(request, MAX_RESULT);
-        const entry = pending.get(body.id);
-        if (!entry) return send(400, {code:'stale_job',error:'调用已结束'});
-        if (!Number.isInteger(body.status) || !body.body || body.body.jsonrpc !== '2.0' || body.body.id !== entry.rpcId) return send(400, {error: '返回内容不对应当前请求'});
-        heartbeat();
+      if ((path === '/progress' || path === '/result') && request.method === 'POST') {
+        const start = now();
+        const grant = pairingId;
+        const body = await readBody(request, path === '/progress' ? 1024 : MAX_RESULT);
+        if (grant !== pairingId) return send(409, {error:'配对已变更'});
+        const entry = pending.get(body?.id);
+        const stale = () => send(400, {code:'stale_job',error:'调用已结束'});
+        if (!entry || entry.sent === undefined) return stale();
+        if (!connected() && !(returning && legacyDelivery(entry))) return inactive();
+        if (now() >= entry.deadline) { entry.expire(); return stale(); }
+        if (path === '/progress') {
+          const rank = STAGES.indexOf(body.stage);
+          if (!entry.job.progress || rank < 0 || (rank > 0 && entry.claimed === undefined)) return send(400, {error:'调用阶段无效'});
+          if (rank === 0) {
+            if (entry.claimed !== undefined) return stale();
+            if (!catalogNames.has(entry.job.rpc.params.name)) {
+              entry.reject(fail('请求已不在当前账号的工具目录中', -32602));
+              return stale();
+            }
+            entry.start();
+          }
+          if (rank > STAGES.indexOf(entry.stage)) entry.stage = body.stage;
+          heartbeat();
+          return send(200, {received:true});
+        }
+        if (entry.claimed === undefined || !Number.isInteger(body.status) || !body.body ||
+            body.body.jsonrpc !== '2.0' || body.body.id !== entry.job.rpc.id) return send(400, {error: '返回内容不对应当前请求'});
+        entry.receipt = {start,body};
+        // A late result consumes only its original job. It cannot revive a
+        // lease or authorize the next poll, progress update, or tool call.
+        if (connected()) heartbeat();
         if ([401,403].includes(body.status)) {
           const denied = 'Site 已拒绝访问，请用获授权的账号重新登录连接';
           entry.reject(fail(denied));
           disconnect(denied);
-        } else if (body.status !== 200) entry.reject(fail('云端调用失败（HTTP ' + body.status + '）', -32002));
+        } else if (body.status >= 500 || body.status === 408) entry.reject(incompleteCall(false,'云端调用失败（HTTP ' + body.status + '）'));
+        else if (body.status !== 200) entry.reject(fail('云端调用失败（HTTP ' + body.status + '）', -32002));
         else entry.resolve(body.body);
         return send(200, {received: true});
       }
@@ -252,39 +357,52 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         signal?.addEventListener('abort', abort, {once:true});
       });
     },
-    async call(rpc, signal) {
+    async call(rpc, signal, onTiming) {
       if (closing) throw fail('连接已结束');
       signal?.throwIfAborted();
       if (rpc?.method !== 'tools/call' || typeof rpc.params?.name !== 'string') throw fail('工具调用无效', -32602);
       if (Buffer.byteLength(JSON.stringify(rpc)) > MAX_RPC_BYTES) throw fail('调用参数过大', -32602);
-      if (missedPoll && pairingId && !connected()) throw incompleteCall(true);
+      if (missedPoll && pairingId && !connected() && !hasDispatched()) throw incompleteCall(true);
       if (!connected() && !pairingId) {
         const message = pageOpened ? '已有 Polaris 连接页。请回到原页，点击“连接本机 Agent”并保留该页。' :
           '请在当前用户的本机终端运行插件的 pair 命令，在 Polaris 页面点击“连接本机 Agent”。';
         throw Object.assign(fail(message),{pairingState:pageOpened ? 'awaiting_consent' : 'unpaired'});
       }
       if (!catalogNames.has(rpc.params.name)) throw fail('当前账号的工具目录中没有该工具', -32602);
-      if (pending.size >= 4) throw fail('当前调用较多，请等待已有调用完成后重试', -32003);
+      if (pending.size >= MAX_PENDING) throw busy();
       const id = randomUUID();
       return new Promise((resolve, reject) => {
+        const entry = {job:{id,rpc}, enqueued:now(), budget:timeoutMs ?? resultBudget(rpc.params.name)};
+        let timer;
         const finish = fn => value => {
           clearTimeout(timer);
           signal?.removeEventListener('abort',abort);
           pending.delete(id);
-          queue = queue.filter(job => job.id !== id);
+          watchForPoll();
+          onTiming?.(transportTiming(entry, now(), entry.receipt));
           fn(value);
         };
         const abort = () => pending.get(id)?.reject(fail('发起调用的客户端已结束'));
-        const timer = setTimeout(() => {
-          const queued = queue.some(job => job.id === id);
-          if (queued) missedPoll = true;
-          pending.get(id)?.reject(incompleteCall(queued));
-        }, timeoutMs);
-        pending.set(id, {rpcId: rpc.id, deadline:now()+timeoutMs, resolve: finish(resolve), reject: finish(reject)});
+        entry.resolve = finish(resolve);
+        entry.reject = finish(reject);
+        entry.expire = () => {
+          if (entry.claimed !== undefined) return entry.reject(incompleteCall(false));
+          if (hasDispatched()) return entry.reject(busy());
+          missedPoll = true;
+          entry.reject(incompleteCall(true));
+        };
+        entry.start = () => {
+          clearTimeout(timer);
+          entry.claimed = now();
+          entry.deadline = entry.claimed + entry.budget;
+          timer = setTimeout(entry.expire, entry.budget);
+        };
+        entry.deadline = entry.enqueued + queueMs;
+        timer = setTimeout(entry.expire, queueMs);
+        pending.set(id, entry);
         signal?.addEventListener('abort',abort,{once:true});
-        const job = {id, rpc};
-        if (waiter && connected()) waiter.finish([job]);
-        else queue.push(job);
+        if (waiter && connected()) waiter.finish(takeJobs());
+        else watchForPoll();
       });
     },
     close() {

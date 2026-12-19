@@ -6,7 +6,7 @@
 
 已安装官方 Git 插件的同事继续用 `@polaris` 选择 **polaris ontology MCP**。云端业务工具和匹配规则随站点发布，重新读取目录和指南即可。需要升级本机连接程序时，将下面这段话复制给 Codex。
 
-> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.6.4 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
+> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.7.0 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
 
 首次安装或移除旧市场后，运行以下两条命令。
 
@@ -15,7 +15,7 @@ codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json
 codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
 ```
 
-确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.6.4` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
+确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.7.0` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
 
 Agent 先用原插件调用 `polaris_source_status`。首次连接如返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。用户在打开的 Polaris 页面点击「连接本机 Agent」并保留该页。配对命令读回云端来源快照后才报告成功。Agent 随后在原聊天读取 `polaris_catalog(section="guide")` 和一笔可见记录，回复实际版本、配对回报的授权工具数和记录单号。
 
@@ -38,9 +38,19 @@ node polaris.mjs install
 - 未配对时，Windows 客户端先显示来源、指南和查询三个只读入口。配对成功后，客户端通过 `notifications/tools/list_changed` 提醒宿主重新读取 `tools/list`。即使聊天早于配对进程启动，也会自动检测本机已有连接。检测只读取目录，不会打开页面或重放查询。工具数量按 Site 账号权限决定。若来源可读且重新发现的目录完整，旧聊天仍只显示三个入口，请保留配对页，刷新宿主工具目录或新开聊天。
 - 通过 Windows Git 插件接入的 Codex 用户按上面的插件升级步骤更新，原有插件 ID 和输入框中的显示名继续可用。
 
+## 调用等待和耗时
+
+0.7.0 在同一配对下最多接收 4 个未完成请求。支持并发的连接页须先取得本机的领取确认，再按站点规则调度工具。旧连接页仍可用，每次轮询领取一项。连接程序不会自动重放调用。
+
+- `waiting_for_poll` 表示原页未领取。本机没有其他已发出的请求时，约 6 秒就会提示。切回原页让它恢复后再读来源状态。
+- `waiting_for_capacity` 表示达到并发上限或等待领取超过 30 秒。此次未执行，等已有请求完成即可，无需重新配对。
+- `waiting_for_result` 表示请求已发出，结果待确认。领取后普通请求最多等待 55 秒，付费达人请求最多等待 130 秒。进度回报不会延长期限。写入或付费操作先核实原记录和回执，避免重复提交。宿主可能另有超时设置。
+
+需要定位耗时，可查看工具结果的 `_meta.polaris_timing`。时间单位为毫秒，诊断字段仅包含耗时和最后收到的阶段。`total_ms` 覆盖本机 stdio 处理，`local_queue_ms` 记录中继交给页面前的等待，`browser_ms` 覆盖派发到收到结果，`result_receive_ms` 记录本机读取和解析结果请求的耗时。新版页面还可提供排队、远端往返、序列化耗时，站点提供计时时包含 `server_ms`。各项存在包含关系，请勿直接相加。未提供的项留空。
+
 ## 核对 Windows Codex 的工具目录
 
-0.6.4 精简了 Codex 重复计入每个工具的说明，保留各工具的输入字段、批量参数、返回预览和使用限制。配对或权限变化后，插件会通知支持动态刷新的宿主。账号的授权工具数可以不同。要确认工具真的能用，还需检查当前聊天里能调用的函数。
+配对或权限变化后，插件会通知支持动态刷新的宿主。账号的授权工具数可以不同。要确认工具真的能用，还需检查当前聊天里能调用的函数。
 
 在**当前启用版本的插件安装目录**运行以下只读命令。第一条列出插件版本、目录来源、工具数和名称。第二条只查看指定工具的原始参数和说明。两条命令都不会发起业务请求、重新配对或打开网页。
 

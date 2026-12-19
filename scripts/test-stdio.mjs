@@ -86,7 +86,7 @@ try {
   const original=start(true), second=start(), probe=start();
   const init=await original.call(1,'initialize',{protocolVersion:'2025-11-25'});
   assert.ok(init.result.capabilities.tools.listChanged);
-  assert.equal(init.result.serverInfo.version,'0.6.4');
+  assert.equal(init.result.serverInfo.version,'0.7.0');
   assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
   const clientsHere=[original,second,probe];
   for(const reply of await Promise.all(clientsHere.map(client=>client.call(2,'tools/list'))))
@@ -123,7 +123,7 @@ try {
     assert.equal(cached.notices.length,2);
     assert.deepEqual((await cached.call(3,'tools/list')).result.tools.map(t=>t.name),names);
     const summary=await catalog();
-    assert.deepEqual(summary,{client_version:'0.6.4',source:'relay',tool_count:26,names:[...names].sort()});
+    assert.deepEqual(summary,{client_version:'0.7.0',source:'relay',tool_count:26,names:[...names].sort()});
     const spec=await catalog('viewer_tool_0');
     assert.deepEqual(spec.inputSchema,tools[3].inputSchema);
     assert.equal(spec.description,tools[3].description);
@@ -150,10 +150,52 @@ try {
   assert.equal(job.rpc.params.name,'polaris_query');
   const body={jsonrpc:'2.0',id:4,result:{structuredContent:{items:[{code:'DEMO-7001'}]}}};
   assert.equal((await local('/result',{id:job.id,status:200,body:{...body,id:job.rpc.id}})).status,200);
-  assert.deepEqual(await result,body);
+  const legacyReply=await result;
+  const timing=legacyReply.result._meta.polaris_timing;
+  assert.ok(timing.total_ms >= 0 && timing.relay_ms >= 0 && timing.local_queue_ms >= 0 && timing.browser_ms >= 0);
+  assert.equal(timing.remote_ms,undefined);
+  assert.deepEqual(legacyReply,{...body,result:{...body.result,_meta:{polaris_timing:timing}}});
   assert.equal(opened,1);
   assert.ok(original.notices.includes('notifications/tools/list_changed'));
   console.log('PASS three immediate public catalogs, one explicit pairing, real proof response, and 26 authorized tools after pairing.');
+  const updated={...approval,resume_id:headers['X-Polaris-Pairing'],concurrent:true};
+  assert.equal((await local('/ready',updated)).status,200);
+  // Same request id in different Windows clients, multiple requests on the
+  // same pipe, and responses in reverse order must preserve routing and data.
+  const submitted=[original,second,original,second].map((client,index)=>
+    client.call(30+Math.floor(index/2),'tools/call',{name:'polaris_query',arguments:{index}}));
+  const batch=[];
+  while (batch.length<4) {
+    const jobs=(await (await local('/poll')).json()).jobs;
+    assert.ok(jobs.length);
+    batch.push(...jobs);
+  }
+  const overflow=(await original.call(32,'tools/call',{name:'polaris_query'})).result.structuredContent;
+  assert.equal(overflow.connection_stage,'waiting_for_capacity');
+  assert.equal(overflow.not_started,true);
+  assert.equal(overflow.reopen_command,undefined);
+  for (const job of batch) {
+    assert.equal(job.progress,true);
+    assert.equal((await local('/progress',{id:job.id,stage:'claimed'})).status,200);
+    assert.equal((await local('/progress',{id:job.id,stage:'processing'})).status,200);
+  }
+  clock += 41000;
+  for (const job of batch.reverse()) {
+    const result={structuredContent:job.rpc.params.arguments,_meta:{'polaris/performance':{server_ms:37000,round_trips:2}}};
+    const timing={remote_ms:40500,serialize_ms:10,browser_queue_ms:1,admission_ms:-1,release_ms:'not a number',extra:'not included'};
+    assert.equal((await local('/result',{id:job.id,status:200,timing,body:{jsonrpc:'2.0',id:job.rpc.id,result}})).status,200);
+  }
+  for (const [index,reply] of (await Promise.all(submitted)).entries()) {
+    assert.equal(reply.id,30+Math.floor(index/2));
+    assert.deepEqual(reply.result.structuredContent,{index});
+    assert.deepEqual(reply.result._meta['polaris/performance'],{server_ms:37000,round_trips:2});
+    const measured=reply.result._meta.polaris_timing;
+    assert.deepEqual(measured,{relay_ms:41000,local_queue_ms:0,claim_ms:0,browser_ms:41000,result_receive_ms:0,
+      last_stage:'processing',remote_ms:40500,serialize_ms:10,browser_queue_ms:1,server_ms:37000,total_ms:measured.total_ms});
+    assert.ok(Number.isInteger(measured.total_ms) && measured.total_ms >= 0);
+  }
+  assert.equal(opened,1);
+  console.log('PASS four requests over two stdio clients, reverse replies, capacity guard and isolated timing metadata.');
   await Promise.all([original.close(), second.close()]);
   clock+=8*60_000;
   const reopened=start(true);
@@ -165,7 +207,8 @@ try {
   const [next]=(await (await local('/poll')).json()).jobs;
   const afterRestart={...body,id:5};
   await local('/result',{id:next.id,status:200,body:{...afterRestart,id:next.rpc.id}});
-  assert.deepEqual(await recovered,afterRestart);
+  const recoveredReply=await recovered;
+  assert.deepEqual(recoveredReply,{...afterRestart,result:{...afterRestart.result,_meta:{polaris_timing:recoveredReply.result._meta.polaris_timing}}});
   assert.equal(opened,1);
   if (process.platform!=='win32') await reopened.close();
   stop.abort();await host;

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {request as httpRequest} from 'node:http';
-import {createSessionRelay, MAX_RPC_BYTES, MAX_CATALOG_BYTES, SITE_ORIGIN} from './session-relay.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createSessionRelay, MAX_RPC_BYTES, MAX_CATALOG_BYTES, SITE_ORIGIN, pipeCallTimeout} from './session-relay.mjs';
 
 const {tools} = JSON.parse(await readFile(new URL('../tool-catalog.json', import.meta.url)));
 let opened = 0, lastOpened;
@@ -208,3 +209,155 @@ for (const betweenPolls of [false, true]) {
   } finally { await closed; }
 }
 console.log('PASS graceful host exit reaches both a waiting browser and its next poll.');
+
+// Drive elapsed time without sleeping through production-sized deadlines.
+const paidName = 'polaris_paid_creator_fixture';
+assert.equal(pipeCallTimeout('polaris_query'), 90000);
+assert.equal(pipeCallTimeout(paidName), 165000);
+let time = 100;
+const host = await createSessionRelay({tools,now:()=>time,idlePollMs:250,pollMs:25,open:async()=>assert.fail('unexpected page')});
+const base = 'http://127.0.0.1:' + host.port;
+const bound = {Origin:SITE_ORIGIN, Authorization:'Bearer ' + new URLSearchParams(new URL(host.connectUrl).hash.slice(1)).get('key'),
+  'Content-Type':'application/json'};
+const local = (path,body,override) => fetch(base + path,{method:body?'POST':'GET',headers:{...bound,...override},
+  body:body && JSON.stringify(body),signal:AbortSignal.timeout(4000)});
+const progress = (job,stage,override) => local('/progress',{id:job.id,stage},override);
+const response = (job,status=200) => ({id:job.id,status,body:{jsonrpc:'2.0',id:job.rpc.id,result:{structuredContent:{ok:true}}}});
+const poll = async () => (await (await local('/poll')).json()).jobs;
+const approval = {...viewer,tools:[...cloudTools,descriptor(paidName)],idle_recovery:true,consent_id:crypto.randomUUID()};
+try {
+  const grant = await (await local('/ready',approval)).json();
+  assert.equal(grant.progress,true);
+  assert.equal(grant.max_pending,4);
+  bound['X-Polaris-Pairing'] = grant.resume_id;
+  const first = host.call(rpc(1));
+  const second = host.call(rpc(2));
+  const serial = await poll();
+  assert.equal(serial.length,1);
+  assert.equal(serial[0].progress,undefined);
+  await delay(350);
+  assert.equal(host.status().pending,2);
+  assert.equal(host.status().missedPoll,false);
+  await local('/result',response(serial[0]));
+  const [next] = await poll();
+  assert.equal(next.rpc.id,2);
+  await local('/result',response(next));
+  assert.deepEqual((await Promise.all([first,second])).map(reply=>reply.id),[1,2]);
+  // Serial pages do not poll during a long Site call. An expired grant can
+  // return this one response, but cannot be renewed by that response.
+  const legacyPaid = host.call({...rpc(20),params:{name:paidName}});
+  const [legacyJob] = await poll();
+  assert.equal(legacyJob.progress,undefined);
+  time += 120000;
+  assert.equal(host.status().connected,false);
+  assert.equal((await (await local('/poll')).json()).code,'resume_required');
+  assert.equal((await progress(legacyJob,'processing')).status,409);
+  const legacyBody = response(legacyJob);
+  assert.equal((await local('/result',legacyBody,{'X-Polaris-Pairing':'wrong'})).status,409);
+  assert.equal((await local('/result',{...legacyBody,id:crypto.randomUUID()})).status,400);
+  assert.equal((await local('/result',{...legacyBody,body:{...legacyBody.body,id:21}})).status,400);
+  assert.equal((await local('/result',legacyBody)).status,200);
+  assert.deepEqual(await legacyPaid,legacyBody.body);
+  assert.equal(host.status().connected,false);
+  assert.equal((await local('/result',legacyBody)).status,409);
+  assert.equal((await (await local('/poll')).json()).code,'resume_required');
+  const serialResume = {...approval,resume_id:grant.resume_id};
+  assert.equal((await local('/ready',serialResume)).status,200);
+  const legacyExpired = assert.rejects(host.call({...rpc(21),params:{name:paidName}}),
+    error=>error.connectionStage==='waiting_for_result');
+  const [late] = await poll();
+  time += 130001;
+  assert.equal((await (await local('/result',response(late))).json()).code,'stale_job');
+  await legacyExpired;
+  assert.equal(host.status().connected,false);
+  assert.equal((await local('/ready',serialResume)).status,200);
+  console.log('PASS serial page returns one paid result after 120s without renewing the 45s grant, 130s deadline enforced.');
+  await assert.rejects(host.call(rpc(3)),error=>error.connectionStage==='waiting_for_poll');
+  assert.equal(host.status().missedPoll,true);
+  assert.equal(host.status().identity.email,viewer.email);
+  const resumed = {...approval,resume_id:grant.resume_id,concurrent:true};
+  assert.equal((await local('/ready',resumed)).status,200);
+  const modern = host.call({...rpc(22),params:{name:paidName}});
+  const [activeClaim] = await poll();
+  assert.equal((await progress(activeClaim,'claimed')).status,200);
+  time += 46000;
+  assert.equal((await local('/result',response(activeClaim))).status,409);
+  assert.equal((await local('/ready',resumed)).status,200);
+  assert.equal((await local('/result',response(activeClaim))).status,200);
+  assert.deepEqual(await modern,response(activeClaim).body);
+  const measurements = [];
+  const measured = host.call(rpc(4),undefined,ms=>measurements.push(ms));
+  time += 5000;
+  const [job] = await poll();
+  assert.equal(job.progress,true);
+  assert.equal(job.execution_timeout_ms,55000);
+  assert.equal((await progress(job,'claimed',{Origin:'https://attacker.example'})).status,403);
+  assert.equal((await progress(job,'claimed',{Authorization:'Bearer invalid'})).status,401);
+  assert.equal((await progress(job,'claimed',{'X-Polaris-Pairing':'wrong'})).status,409);
+  assert.equal((await progress(job,'processing')).status,400);
+  assert.equal((await progress(job,'invalid')).status,400);
+  assert.equal((await progress(job,'x'.repeat(1024))).status,413);
+  assert.equal((await local('/result',response(job))).status,400);
+  time += 24500;
+  assert.deepEqual(await (await progress(job,'claimed')).json(),{received:true});
+  assert.equal((await (await progress(job,'claimed')).json()).code,'stale_job');
+  assert.equal((await progress(job,'processing')).status,200);
+  time += 40000;
+  assert.equal((await progress(job,'returning')).status,200);
+  assert.equal((await progress(job,'serializing')).status,200);
+  time += 10000;
+  const result = response(job);
+  result.body.result._meta = {'polaris/performance':{server_ms:45678,round_trips:3}};
+  result.timing = {browser_queue_ms:24000,remote_ms:49012.5,serialize_ms:12,server_ms:1,admission_ms:6,release_ms:2,
+    untrusted:'must never escape',email:viewer.email};
+  assert.equal((await local('/result',result)).status,200);
+  assert.deepEqual(await measured,result.body);
+  assert.deepEqual(measurements,[{local_queue_ms:5000,browser_ms:74500,claim_ms:24500,relay_ms:79500,
+    result_receive_ms:0,last_stage:'returning',browser_queue_ms:24000,remote_ms:49013,serialize_ms:12,
+    server_ms:45678,admission_ms:6,release_ms:2}]);
+  assert.equal((await (await progress(job,'processing')).json()).code,'stale_job');
+  const queued = assert.rejects(host.call(rpc(5)),error=>error.connectionStage==='waiting_for_capacity');
+  const [expired] = await poll();
+  time += 30000;
+  assert.equal((await (await progress(expired,'claimed')).json()).code,'stale_job');
+  await queued;
+  assert.equal(host.status().missedPoll,false);
+  const inflight = assert.rejects(host.call(rpc(6)),error=>error.connectionStage==='waiting_for_result');
+  const [slow] = await poll();
+  assert.equal((await progress(slow,'claimed')).status,200);
+  time += 40000;
+  assert.equal((await progress(slow,'processing')).status,200);
+  time += 15001;
+  assert.equal((await (await local('/result',response(slow))).json()).code,'stale_job');
+  await inflight;
+  assert.deepEqual(await poll(),[]);
+  const paid = host.call({...rpc(7),params:{name:paidName}});
+  const [archive] = await poll();
+  assert.equal(archive.execution_timeout_ms,130000);
+  assert.equal((await progress(archive,'claimed')).status,200);
+  for (let i=0;i<3;i++) {
+    time += 40000;
+    assert.equal((await progress(archive,'processing')).status,200);
+  }
+  await local('/result',response(archive));
+  assert.deepEqual(await paid,response(archive).body);
+  const removed = assert.rejects(host.call(rpc(8)),/工具目录/);
+  const [revoked] = await poll();
+  await local('/ready',{...resumed,tools});
+  assert.equal((await (await progress(revoked,'claimed')).json()).code,'stale_job');
+  await removed;
+  await local('/ready',resumed);
+  const active = [9,10,11,12].map(id=>host.call(rpc(id)).catch(error=>error));
+  const batch = await poll();
+  assert.deepEqual(batch.map(job=>job.rpc.id),[9,10,11,12]);
+  await assert.rejects(host.call(rpc(13)),error=>error.connectionStage==='waiting_for_capacity');
+  for(const item of batch) assert.equal((await progress(item,'claimed')).status,200);
+  await local('/result',response(batch[2],401));
+  const ended = await Promise.all(active);
+  assert.match(ended[2].message,/Site 已拒绝访问/);
+  for (const index of [0,1,3]) assert.equal(ended[index].connectionStage,'waiting_for_result');
+  assert.equal(host.status().identity,null);
+  assert.equal(host.status().pending,0);
+  assert.deepEqual(host.tools,tools);
+  console.log('PASS legacy single dispatch, idle vs busy, authenticated claims, 4 pending, independent queue and execution deadlines, paid archive, telemetry, revocation and denial.');
+} finally { await host.close(); }

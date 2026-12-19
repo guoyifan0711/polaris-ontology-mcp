@@ -53,7 +53,19 @@ function serveClient(inputStream, output, session, listeners) {
       }
       catch (error) { send(errorReply(input.id, error.code || -32001, error.message)); }
     } else if (input.method === 'tools/call') {
-      try { send(await session.call(input,lifetime.signal)); }
+      const started = performance.now();
+      let measured;
+      // The relay records individual phases. The Windows stdio front end also
+      // sees the named-pipe round trip. Neither layer modifies business data.
+      const timed = value => {
+        const timing = measured ?? value._meta?.polaris_timing;
+        const total_ms = Math.round(performance.now() - started);
+        return {...value,_meta:{...value._meta,polaris_timing:{...timing,total_ms}}};
+      };
+      try {
+        const reply = await session.call(input,lifetime.signal, timing => { measured = timing; });
+        send(reply.result ? {...reply,result:timed(reply.result)} : reply);
+      }
       catch (error) {
         const detail = {error:error.message,connection_required:error.code===-32001};
         if (error.pairCommand) detail.pair_command=error.pairCommand;
@@ -61,10 +73,10 @@ function serveClient(inputStream, output, session, listeners) {
         if (error.connectionStage) {
           detail.code=error.code;
           detail.connection_stage=error.connectionStage;
-          if (error.connectionStage==='waiting_for_poll') detail.not_started=true;
-          else detail.outcome_unknown=true;
+          if (error.connectionStage==='waiting_for_result') detail.outcome_unknown=true;
+          else detail.not_started=true;
         }
-        result({isError:true,content:[{type:'text',text:error.message}],structuredContent:detail});
+        result(timed({isError:true,content:[{type:'text',text:error.message}],structuredContent:detail}));
       }
     } else send(errorReply(input.id, -32601, '方法不存在'));
   }
