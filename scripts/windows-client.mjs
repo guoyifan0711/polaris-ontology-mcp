@@ -1,4 +1,3 @@
-import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {connectExistingHost} from './shared-session.mjs';
 import {pipeCallTimeout} from './session-relay.mjs';
@@ -6,6 +5,26 @@ import {pipeCallTimeout} from './session-relay.mjs';
 const psQuote = value => "'" + value.replaceAll("'", "''") + "'";
 const pairEntry = fileURLToPath(new URL('../polaris.mjs',import.meta.url));
 const pairCommand = '& ' + psQuote(process.execPath) + ' ' + psQuote(pairEntry) + ' pair';
+
+// MCP uses a single LF as its record delimiter. readline also splits at
+// U+2028 and U+2029, both legal inside JSON data from a running older host.
+// Decode UTF-8 across chunks before parsing complete records.
+export function readPipeReplies(socket,onReply) {
+  let rest='';
+  socket.setEncoding('utf8');
+  socket.on('data',chunk=>{
+    let start=0,lf;
+    while ((lf=chunk.indexOf('\n',start))!==-1) {
+      const line=rest+chunk.slice(start,lf);
+      rest='';
+      start=lf+1;
+      let reply;
+      try { reply=JSON.parse(line); } catch { socket.destroy(); return; }
+      onReply(reply);
+    }
+    rest+=chunk.slice(start);
+  });
+}
 
 function needsPair() {
   return Object.assign(new Error('请让 Agent 在当前用户的本机终端运行一次 ' + pairCommand +
@@ -70,7 +89,6 @@ export function windowsClient(bootstrap, changed) {
   async function attach() {
     const socket=await connectExistingHost();
     if (!socket || closed) { socket?.destroy(); return null; }
-    const lines=createInterface({input:socket});
     const replies=new Map();
     let serial=0;
     function request(method,params) {
@@ -96,16 +114,13 @@ export function windowsClient(bootstrap, changed) {
         reject(interrupted(method));
       }
       replies.clear();
-      lines.close();
       if (attached && (published || initialized) && !closed) {
         if (!waiting) announce();
         waiting=true;
         watch();
       }
     });
-    lines.on('line',line=>{
-      let msg;
-      try { msg=JSON.parse(line); } catch { socket.destroy();return; }
+    readPipeReplies(socket,msg=>{
       if (msg.method==='notifications/tools/list_changed') {
         if (current===peer && !closed) { subscribed();announce(); }
         return;

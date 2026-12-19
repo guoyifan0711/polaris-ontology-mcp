@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {verifiedProof, windowsDeviceProof} from './device-proof.mjs';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
-export const CLIENT_VERSION = '0.7.1';
+export const CLIENT_VERSION = '0.7.2';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
 export const MAX_CATALOG_BYTES = 1024 * 1024;

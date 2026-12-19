@@ -15,7 +15,7 @@ description: 通过 Polaris Ontology MCP 回答达人业务的客户、员工、
 
 同一配对最多有 4 个未完成请求。`waiting_for_capacity` 且 `not_started=true` 时，等已有调用完成，保留原配对。若报告 `waiting_for_result` 或 `outcome_unknown=true`，先回读原记录和回执，避免重复写入或扣费。排查耗时时查看 `_meta.polaris_timing`，区分本机排队、页面等待、远端往返和站点处理。站点处理时间包含在往返时间内。
 
-配对前只有三个基础入口。配对或权限变化后重新获取 `tools/list`，把授权工具名和当前聊天实际可调用的函数逐项对照。按账号权限选择工具，不预设固定数量。目录齐全但聊天缺工具时，保留配对页，刷新宿主目录。仍有缺项时确认 Windows 插件已升级至 0.7.1 或更高版本，重启 Codex 并新开聊天。不要反复配对，也不要借通用查询代发未显示的付费或写入请求。
+配对前只有三个基础入口。配对或权限变化后重新获取 `tools/list`，把授权工具名和当前聊天实际可调用的函数逐项对照。按账号权限选择工具，不预设固定数量。目录齐全但聊天缺工具时，保留配对页，刷新宿主目录。仍有缺项时确认 Windows 插件已升级至 0.7.2 或更高版本，重启 Codex 并新开聊天。不要反复配对，也不要借通用查询代发未显示的付费或写入请求。
 
 需要排查时，在当前启用的 Windows 插件安装目录执行 `node polaris.mjs catalog --json`。返回 `bootstrap_fallback` 或 `bootstrap_relay` 时先检查原配对页。返回 `relay` 时仍须实读来源确认连接。参数显示为 `unknown` 时，用 `node polaris.mjs catalog --json 工具名` 查看当前目录的原始 `inputSchema`，核对条件必填项、ID 类型和批量格式。不要猜参数，也不要把工具缺失或参数不明解释为业务无结果。
 

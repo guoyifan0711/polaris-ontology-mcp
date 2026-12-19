@@ -8,10 +8,25 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
+import {Readable} from 'node:stream';
 
 const runtime = await mkdtemp(join(tmpdir(),'polaris-first-pair-'));
 process.env.POLARIS_MCP_RUNTIME_DIR = runtime;
 const {startHost} = await import('./stdio.mjs');
+const {readPipeReplies}=await import('./windows-client.mjs');
+// v0.7.1's relay emits Unicode separators verbatim. A received record can
+// span multiple chunks, including a separator or emoji split across bytes.
+{
+  const records=[{id:7,title:'画面\u2028字幕\u2029尾部⭐',name:'保留\\u2028原文',other:'a\r\nb'}, {id:8,caption:'\u0085🌙'}];
+  const payload=Buffer.from(records.map(v=>JSON.stringify(v)).join('\r\n')+'\n');
+  for (const chunks of [[payload],Array.from(payload,b=>Buffer.of(b))]) {
+    const pipe=Readable.from(chunks,{objectMode:false}),read=[];
+    readPipeReplies(pipe,x=>read.push(x));
+    await once(pipe,'end');
+    assert.deepEqual(read,records);
+  }
+  console.log('PASS legacy relay JSON lines with Unicode separators, partial UTF-8 and literal escapes.');
+}
 const {SITE_ORIGIN} = await import('./session-relay.mjs');
 const entry = fileURLToPath(new URL('../polaris.mjs',import.meta.url));
 const launcher = fileURLToPath(new URL('./start.cmd',import.meta.url));
@@ -86,7 +101,7 @@ try {
   const original=start(true), second=start(), probe=start();
   const init=await original.call(1,'initialize',{protocolVersion:'2025-11-25'});
   assert.ok(init.result.capabilities.tools.listChanged);
-  assert.equal(init.result.serverInfo.version,'0.7.1');
+  assert.equal(init.result.serverInfo.version,'0.7.2');
   assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
   const clientsHere=[original,second,probe];
   for(const reply of await Promise.all(clientsHere.map(client=>client.call(2,'tools/list'))))
@@ -123,7 +138,7 @@ try {
     assert.equal(cached.notices.length,2);
     assert.deepEqual((await cached.call(3,'tools/list')).result.tools.map(t=>t.name),names);
     const summary=await catalog();
-    assert.deepEqual(summary,{client_version:'0.7.1',source:'relay',tool_count:26,names:[...names].sort()});
+    assert.deepEqual(summary,{client_version:'0.7.2',source:'relay',tool_count:26,names:[...names].sort()});
     const spec=await catalog('viewer_tool_0');
     assert.deepEqual(spec.inputSchema,tools[3].inputSchema);
     assert.equal(spec.description,tools[3].description);
@@ -196,6 +211,23 @@ try {
   }
   assert.equal(opened,1);
   console.log('PASS four requests over two stdio clients, reverse replies, capacity guard and isolated timing metadata.');
+  {
+  // The real stdio consumer above still uses Node readline. Neither the
+  // client-facing stdout nor the relay may split literal separators.
+  const post={title:'标题\u2028换行\u2029段落🌟',caption:'保留\\u2028和\u0085\n换行',id:'creator:test'};
+  const roundTrip=original.call(36,'tools/call',{name:'polaris_query',arguments:{q:post.title}});
+  const [job]=(await (await local('/poll')).json()).jobs;
+  assert.equal(job.rpc.params.arguments.q,post.title);
+  assert.equal((await local('/progress',{id:job.id,stage:'claimed'})).status,200);
+  const output={content:[{type:'text',text:JSON.stringify(post)}],structuredContent:post};
+  assert.equal((await local('/result',{id:job.id,status:200,body:{jsonrpc:'2.0',id:job.rpc.id,result:output}})).status,200);
+  const seen=await roundTrip;
+  assert.equal(seen.id,36);
+  assert.deepEqual(seen.result.structuredContent,post);
+  assert.deepEqual(JSON.parse(seen.result.content[0].text),post);
+  assert.equal((await original.call(37,'ping',{})).id,37);
+  console.log('PASS Unicode separator result, structured and textual values, and follow-up request.');
+  }
   await Promise.all([original.close(), second.close()]);
   clock+=8*60_000;
   const reopened=start(true);

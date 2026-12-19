@@ -6,7 +6,7 @@
 
 已安装官方 Git 插件的同事继续用 `@polaris` 选择 **polaris ontology MCP**。云端业务工具和匹配规则随站点发布，重新读取目录和指南即可。需要升级本机连接程序时，将下面这段话复制给 Codex。
 
-> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.7.1 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
+> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.7.2 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
 
 首次安装或移除旧市场后，运行以下两条命令。
 
@@ -15,7 +15,7 @@ codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json
 codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
 ```
 
-确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.7.1` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
+确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.7.2` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
 
 Agent 先用原插件调用 `polaris_source_status`。首次连接如返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。保留打开的 Polaris 连接页。页面提示时，由用户核对账号并点击「连接本机 Agent」。配对命令读回云端来源快照后才报告成功。Agent 随后在原聊天读取 `polaris_catalog(section="guide")` 和一笔可见记录，回复实际版本、配对回报的授权工具数和记录单号。
 
@@ -45,6 +45,8 @@ node polaris.mjs install
 - 通过 Windows Git 插件接入的 Codex 用户按上面的插件升级步骤更新，原有插件 ID 和输入框中的显示名继续可用。
 
 ## 调用等待和耗时
+
+Windows 0.7.2 修复了作品文案含 Unicode 行分隔符、段落分隔符时的回传中断。旧版有时会在数秒内报 `waiting_for_result`，缩小到单个账号也可能重现。更新版会保留文案原文。遇到已送达但结果未知的调用，先回读记录再决定下一步，避免重复提交付费或写入请求。
 
 0.7.0 在同一配对下最多接收 4 个未完成请求。支持并发的连接页须先取得本机的领取确认，再按站点规则调度工具。旧连接页仍可用，每次轮询领取一项。连接程序不会自动重放调用。
 

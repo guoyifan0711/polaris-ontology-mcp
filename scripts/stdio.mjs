@@ -13,7 +13,13 @@ const errorReply = (id, code, message) => ({jsonrpc:'2.0',id,error:{code,message
 function serveClient(inputStream, output, session, listeners) {
   let codex=false;
   const lifetime = new AbortController();
-  const send = value => { if (!output.destroyed && !lifetime.signal.aborted) output.write(JSON.stringify(value) + '\n'); };
+  // Some stdio clients (including Windows 0.7.1) split on Unicode lines.
+  // Escape only wire text. Both MCP representations decode to the original.
+  const send = value => {
+    if (output.destroyed || lifetime.signal.aborted) return;
+    const line=JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+    output.write(line+'\n');
+  };
   const changed = () => send({jsonrpc:'2.0',method:'notifications/tools/list_changed'});
   const end = () => { lifetime.abort(); listeners.delete(changed); };
   inputStream.once('end',end);
