@@ -1,5 +1,6 @@
 import {fileURLToPath} from 'node:url';
-import {connectExistingHost} from './shared-session.mjs';
+import {connectExistingHost,connectHost} from './shared-session.mjs';
+import {wakeSetting} from './wake-setting.mjs';
 import {pipeCallTimeout} from './session-relay.mjs';
 
 const psQuote = value => "'" + value.replaceAll("'", "''") + "'";
@@ -36,9 +37,9 @@ function interrupted(method) {
     {code:-32004,connectionStage:'waiting_for_result'}) : needsPair();
 }
 
-// Windows Codex can terminate a stdio client's process tree on refresh. Only the
-// explicit pair command owns the relay; an inventory probe never starts one.
-export function windowsClient(bootstrap, changed) {
+// Windows can terminate a client's process tree on refresh. Inventory stays
+// passive. An opted-in source check may recreate a missing relay.
+export function windowsClient(bootstrap, changed, launch=connectHost) {
   let current, opening, closed=false;
   let initialized=false, published=false, waiting=false, retry, delayMs=200, refreshing;
   function announce() {
@@ -86,8 +87,8 @@ export function windowsClient(bootstrap, changed) {
       watch();
     }
   }
-  async function attach() {
-    const socket=await connectExistingHost();
+  async function attach(start=false) {
+    const socket=start?await launch():await connectExistingHost();
     if (!socket || closed) { socket?.destroy(); return null; }
     const replies=new Map();
     let serial=0;
@@ -171,13 +172,19 @@ export function windowsClient(bootstrap, changed) {
     },
     async call(rpc,signal) {
       signal.throwIfAborted();
-      const peer=await host();
+      let peer=await host();
       signal.throwIfAborted();
+      if(!peer&&!closed&&process.platform==='win32'&&rpc.params?.name==='polaris_source_status'&&wakeSetting.get()){
+        opening??=attach(true).finally(()=>{opening=null;});
+        peer=await opening;
+        signal.throwIfAborted();
+      }
       if (!peer) throw needsPair();
       if (waiting) void refresh(peer);
       const response=await peer.request('tools/call',rpc.params);
       const detail=response.result?.isError && response.result.structuredContent;
       if (detail?.pairing_state==='unpaired') throw needsPair();
+      if (detail?.pairing_state==='wake_unconfirmed')return {...response,id:rpc.id};
       if (detail?.pairing_state==='awaiting_consent' || (detail?.connection_stage==='waiting_for_poll' && detail.not_started===true)) {
         // Keep a normal probe passive. Only a user's explicit request authorizes a new page.
         const command=pairCommand+' --reopen';

@@ -6,7 +6,7 @@
 
 已安装官方 Git 插件的同事继续用 `@polaris` 选择 **polaris ontology MCP**。云端业务工具和匹配规则随站点发布，重新读取目录和指南即可。需要升级本机连接程序时，将下面这段话复制给 Codex。
 
-> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.7.2 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
+> 请更新我的 Windows Git 插件 `polaris-ontology-mcp@polaris-ontology-mcp`。先运行 `codex plugin marketplace list --json`，核对同名市场是否来自 `https://github.com/guoyifan0711/polaris-ontology-mcp.git`。若是以前固定的旧标签，先运行 `codex plugin marketplace remove polaris-ontology-mcp`，再运行 `codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json`。若已跟踪 main，先运行 `codex plugin marketplace upgrade polaris-ontology-mcp`。如果同名市场来自其他来源，请保留并告诉我。确认官方来源后执行 `codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json`，用 `codex plugin list --json` 核对 0.7.3 或更高版本已启用，提醒我完全退出并重新打开 Codex。在新聊天用原插件读取来源状态、工具指南和一条有权查看的记录，验证通过后再回复「Windows MCP 更新成功」。
 
 首次安装或移除旧市场后，运行以下两条命令。
 
@@ -15,7 +15,7 @@ codex plugin marketplace add guoyifan0711/polaris-ontology-mcp --ref main --json
 codex plugin add polaris-ontology-mcp@polaris-ontology-mcp --json
 ```
 
-确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.7.2` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
+确认插件 ID 是 `polaris-ontology-mcp@polaris-ontology-mcp`、版本为 `0.7.3` 或更高。重启 Codex，在新聊天输入 `@polaris` 选中 **polaris ontology MCP**。
 
 Agent 先用原插件调用 `polaris_source_status`。首次连接如返回 `pair_command`，Agent 在当前 Windows 用户的本机终端执行一次。保留打开的 Polaris 连接页。页面提示时，由用户核对账号并点击「连接本机 Agent」。配对命令读回云端来源快照后才报告成功。Agent 随后在原聊天读取 `polaris_catalog(section="guide")` 和一笔可见记录，回复实际版本、配对回报的授权工具数和记录单号。
 
@@ -25,7 +25,15 @@ Agent 先用原插件调用 `polaris_source_status`。首次连接如返回 `pai
 
 Site 仍按当前登录账号检查访问权限。插件不读取浏览器 Cookie 或 Site 令牌。若已退出登录、换了账号或设备、授权失效，或 Windows 策略不允许签名，请按页面提示手动连接。连接页仍需保持打开。
 
-打开聊天、探测工具和重试查询都不会打开浏览器。多个聊天共用配对页。提示等待或恢复时，请切回原页，再读来源状态。重复运行 `pair` 会复用活动连接或等待已经打开的页面。若刷新后配对信息丢失，连接页提供「复制给 Agent 的重连请求」。用户明确要求重开后，Agent 可执行当前插件返回的 `reopen_command`。原页已关闭时也可在同一安装目录运行 `node polaris.mjs pair --reopen`。写入已发出却未收到结果时，先回读原记录。若设备策略限制 Windows 命名管道或运行目录，请按返回的错误码核对权限。
+打开聊天、列出工具和普通业务请求都不会打开浏览器。多个聊天共用配对页。提示等待或恢复时，请切回原页，再读来源状态。重复运行 `pair` 会复用活动连接或等待已经打开的页面。若刷新后配对信息丢失，连接页提供「复制给 Agent 的重连请求」。用户明确要求重开后，Agent 可执行当前插件返回的 `reopen_command`。原页已关闭时也可在同一安装目录运行 `node polaris.mjs pair --reopen`。写入已发出却未收到结果时，先回读原记录。若设备策略限制 Windows 命名管道或运行目录，请按返回的错误码核对权限。
+
+### 定时任务自动唤醒
+
+Windows 0.7.3 起，先在默认浏览器的连接页勾选「记住这台电脑」，连接后再勾选「允许定时任务自动唤醒连接」。两项都由本人选择。已记住设备的用户只需确认第二项。升级到新的插件安装目录后，请重新核对自动唤醒设置。
+
+每次定时任务先调用 `polaris_source_status`。能用原页就继续用，原页失效或本机中继已退出时，已开启此选项的插件可以打开一次默认浏览器。只有原浏览器配置、Site 账号、Windows 设备签名和当前工具权限全部有效，才能接回请求。打开聊天、列出工具、业务查询、写入和付费请求均不触发开页。不保存 Cookie、Site 令牌、配对密钥或业务参数。
+
+主动断开、忘记设备或取消勾选会关闭自动唤醒。若提示 `wake_unconfirmed`，来源检查未派发，请先检查登录账号、网络和浏览器的本机网络权限。重新连接成功后按需重新勾选。电脑离线、Windows 未登录或站点需要本人重新登录时，定时任务不能自行完成验证。
 
 ## 从 Git 进入
 

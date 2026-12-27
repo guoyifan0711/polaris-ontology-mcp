@@ -101,7 +101,7 @@ try {
   const original=start(true), second=start(), probe=start();
   const init=await original.call(1,'initialize',{protocolVersion:'2025-11-25'});
   assert.ok(init.result.capabilities.tools.listChanged);
-  assert.equal(init.result.serverInfo.version,'0.7.2');
+  assert.equal(init.result.serverInfo.version,'0.7.3');
   assert.match(init.result.instructions,/confirmation_url.*亲自.*网页/);
   const clientsHere=[original,second,probe];
   for(const reply of await Promise.all(clientsHere.map(client=>client.call(2,'tools/list'))))
@@ -138,7 +138,7 @@ try {
     assert.equal(cached.notices.length,2);
     assert.deepEqual((await cached.call(3,'tools/list')).result.tools.map(t=>t.name),names);
     const summary=await catalog();
-    assert.deepEqual(summary,{client_version:'0.7.2',source:'relay',tool_count:26,names:[...names].sort()});
+    assert.deepEqual(summary,{client_version:'0.7.3',source:'relay',tool_count:26,names:[...names].sort()});
     const spec=await catalog('viewer_tool_0');
     assert.deepEqual(spec.inputSchema,tools[3].inputSchema);
     assert.equal(spec.description,tools[3].description);

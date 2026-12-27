@@ -2,9 +2,10 @@ import {createServer} from 'node:http';
 import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {verifiedProof, windowsDeviceProof} from './device-proof.mjs';
+import {wakeBinding,wakeSetting} from './wake-setting.mjs';
 
 export const SITE_ORIGIN = 'https://polaris-ontology.guoyifan2014.chatgpt.site';
-export const CLIENT_VERSION = '0.7.2';
+export const CLIENT_VERSION = '0.7.3';
 export const MAX_RPC_BYTES = 450000 * 3; // Covers the Site's 450,000 UTF-16 code units, including CJK Briefs.
 const MAX_INPUT = 65536;
 export const MAX_CATALOG_BYTES = 1024 * 1024;
@@ -76,11 +77,19 @@ export function openBrowser(url) {
 
 export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs, queueMs = timeoutMs ?? QUEUE_MS,
   idlePollMs = Math.min(6000,queueMs), pollMs = 20000, open = openBrowser, onToolsChanged = () => {},
-  now = () => performance.now(), deviceProof = windowsDeviceProof} = {}) {
+  now = () => performance.now(), deviceProof = windowsDeviceProof, wakeStore=wakeSetting,
+  wakeWaitMs=20000, resumeWaitMs=Math.min(14000,queueMs)} = {}) {
   const secret = randomBytes(32).toString('hex');
   const pending = new Map();
   let concurrent = false;
   let proving = false;
+  let deviceKey, waking, preparing, lastLaunch;
+  let lastCall = now();
+  const wakeSupported = origin===SITE_ORIGIN && process.platform==='win32';
+  const binding = () => wakeBinding(origin,identity,deviceKey);
+  const wakeEnabled = () => Boolean(wakeSupported && binding() && wakeStore.get()===binding());
+  const forgetWake = () => { if (wakeSupported && binding()) wakeStore.take(binding()); };
+  const cancelWake = () => waking?.finish(false);
   let idleTimer;
   let waiter = null;
   let identity = null;
@@ -112,7 +121,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         if (hasDispatched()) return;
         missedPoll = true;
         for (const entry of pending.values()) entry.reject(incompleteCall(true));
-      }, idlePollMs);
+      }, pairingId&&!connected() ? Math.max(idlePollMs,resumeWaitMs) : idlePollMs);
     }
   };
   // Keep admission in insertion order, with exactly one dispatch point for
@@ -158,6 +167,8 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     onToolsChanged();
   };
   const disconnect = (message, {retainLegacyResults=false}={}) => {
+    cancelWake();
+    deviceKey = null;
     identity = null;
     pairingId = null;
     pageOpened = false;
@@ -186,6 +197,48 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     if (!pairingId) expiry = setTimeout(() => disconnect('Site 会话连接已超时，请重新连接',
       {retainLegacyResults:true}), CONNECTION_TTL).unref();
   };
+  // A source check is the only wake trigger. Hold it outside the business
+  // queue until a live page is available. Never reclaim anything sent.
+  async function prepareSource(){
+    if(pending.size||closing||!wakeSupported)return;
+    const grant=pairingId;
+    if(identity){
+      if(!grant||!wakeEnabled())return;
+      if(connected()&&!missedPoll&&now()-lastCall<CONNECTION_TTL)return;
+      // A sleeping tab can still own a long poll. Ask for a fresh poll
+      // without sending it an RPC or relying on its old lease.
+      if(waiter)waiter.finish([]);
+      const started=performance.now();
+      while(!waiter && !pending.size && !closing && pairingId===grant && performance.now()-started<idlePollMs)
+        await new Promise(resolve=>setTimeout(resolve,Math.min(80,idlePollMs)));
+      if(pairingId!==grant)throw incompleteCall(true,'等待期间原配对已改变');
+      if(waiter||pending.size||closing||!wakeEnabled())return;
+    }else if(pageOpened)return;
+    const expected=wakeStore.get();
+    if(!expected || (grant && expected!==binding()) ||
+       (lastLaunch!==undefined && now()-lastLaunch<30000) || !wakeStore.take(expected))return;
+    if(grant)disconnect('正在重新核验原账号和设备');
+    lastLaunch=openedAt=now();
+    pageOpened=true;
+    const id=randomUUID();
+    const ok=await new Promise(resolve=>{
+      const finish=success=>{
+        if(waking?.id!==id)return;
+        clearTimeout(timer);
+        waking=null;
+        if(!success){pageOpened=false;deviceKey=null;}
+        resolve(success);
+      };
+      const timer=setTimeout(()=>finish(false),wakeWaitMs);
+      waking={id,expected,finish};
+      const url=new URL(connectUrl);
+      url.searchParams.set('reopen',randomUUID());
+      url.hash+='&wake='+id;
+      Promise.resolve().then(()=>open(url.href)).catch(()=>finish(false));
+    });
+    if(!ok||!connected()||binding()!==expected)throw Object.assign(fail('未能自动唤醒。请核对原账号和设备后重新配对。'),
+      {pairingState:'wake_unconfirmed',connectionStage:'waiting_for_poll'});
+  }
   const server = createServer(async (request, response) => {
     const address = server.address();
     const sameHost = request.headers.host === '127.0.0.1:' + address.port;
@@ -202,7 +255,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     };
     if (!sameHost || !sameOrigin) return send(403, {error: '请求来源无效'});
     const path = request.url;
-    if (!['/ready','/poll','/progress','/result','/disconnect','/status','/device-proof'].includes(path)) return send(404, {error: '路径不存在'});
+    if (!['/ready','/poll','/progress','/result','/disconnect','/status','/device-proof','/wake-setting','/wake-cancel'].includes(path)) return send(404, {error: '路径不存在'});
     if (request.method === 'OPTIONS') {
       response.writeHead(204, {
         'Access-Control-Allow-Origin': origin,
@@ -222,13 +275,31 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
     };
     if (closing) return reportExit();
     try {
+      if (path === '/wake-cancel' && request.method==='POST') {
+        const body=await readBody(request,256);
+        if(!waking||body?.wake_id!==waking.id)return send(409,{error:'唤醒请求已过期'});
+        cancelWake();
+        return send(200,{cancelled:true});
+      }
+      if (path === '/wake-setting' && request.method==='POST') {
+        const body=await readBody(request,256);
+        if(!wakeSupported||!connected()||!pairingId||request.headers['x-polaris-pairing']!==pairingId||
+          typeof body?.enabled!=='boolean'||!binding())return send(409,{error:'请先完成账号和设备验证'});
+        if(body.enabled){
+          const previous=wakeStore.get();
+          if(previous && previous!==binding())wakeStore.take(previous);
+          wakeStore.set(binding());
+        }
+        else forgetWake();
+        return send(200,{enabled:wakeEnabled()});
+      }
       if (path === '/device-proof') {
         if (request.method !== 'POST') return send(405, {error:'请求方法无效'});
         if (origin !== SITE_ORIGIN) return send(403, {error:'请求来源无效'});
         // An initial pairing has only the fragment bearer. Once connected,
         // only the active, still valid page may request a device signature.
-        const grant = pairingId;
-        const currentPage = () => !closing && pairingId === grant && (identity ?
+        const grant = pairingId,opening=waking;
+        const currentPage = () => !closing && waking===opening && pairingId === grant && (identity ?
           grant && connected() && request.headers['x-polaris-pairing'] === grant :
           request.headers['x-polaris-pairing'] === undefined);
         if (!currentPage()) return send(409, {error:'配对已变更'});
@@ -244,6 +315,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
           const message = Buffer.from(JSON.stringify(['polaris-device-v1',origin,String(address.port),secret,body.challenge]),'utf8');
           const proof = verifiedProof(message,await deviceProof(message,body.enroll));
           if (!currentPage()) return send(409, {error:'配对已变更'});
+          if(proof)deviceKey=proof.public_key;
           return send(200, proof ?? unavailable);
         } catch { return send(200, unavailable); }
         finally { proving = false; }
@@ -261,6 +333,10 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         if (body.resume_id !== undefined && (!pairingId || body.resume_id !== pairingId))
           return send(409, {error: '原配对已结束，请重新连接'});
         if (pairingId && (body.resume_id ?? body.consent_id) !== pairingId) return send(409, {error: '已有连接页正在使用本机 Agent'});
+        if(waking || body.wake_id!==undefined){
+          if(!waking||waking.id!==body.wake_id||body.idle_recovery!==true||
+              waking.expected!==wakeBinding(origin,body,deviceKey))return send(409,{error:'自动唤醒未通过原账号与设备核验'});
+        }
         for (const entry of pending.values()) {
           if (entry.returnOnly) entry.reject(incompleteCall(false,'原连接已被替换'));
         }
@@ -272,15 +348,21 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         identity = {email, subject};
         concurrent = body.concurrent === true;
         heartbeat();
+        if(waking){
+          wakeStore.set(waking.expected);
+          waking.finish(true);
+        }
         replaceCatalog(next);
         for (const waiter of discovery) waiter.resolve(next);
         return send(200, {connected:true, client_version:CLIENT_VERSION, progress:true, max_pending:MAX_PENDING,
-          ...(pairingId ? {resume_id:pairingId} : {})});
+          ...(pairingId ? {resume_id:pairingId} : {}),
+          ...(wakeSupported && pairingId ? {wake_supported:true,wake_enabled:wakeEnabled()} : {})});
       }
       if (path === '/status' && request.method === 'GET') return send(200, {connected: connected(), identity, pending: pending.size});
       if (path === '/disconnect' && request.method === 'POST') {
         const body = await readBody(request, MAX_INPUT);
         if ((body?.resume_id ?? null) !== pairingId) return send(409, {error:'配对已变更'});
+        if(body?.forget_wake===true)forgetWake();
         disconnect('Site 会话连接已断开');
         return send(200, {connected: false});
       }
@@ -337,6 +419,7 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
         if (connected()) heartbeat();
         if ([401,403].includes(body.status)) {
           const denied = 'Site 已拒绝访问，请用获授权的账号重新登录连接';
+          forgetWake();
           entry.reject(fail(denied));
           disconnect(denied);
         } else if (body.status >= 500 || body.status === 408) entry.reject(incompleteCall(false,'云端调用失败（HTTP ' + body.status + '）'));
@@ -390,6 +473,14 @@ export async function createSessionRelay({tools, origin = SITE_ORIGIN, timeoutMs
       signal?.throwIfAborted();
       if (rpc?.method !== 'tools/call' || typeof rpc.params?.name !== 'string') throw fail('工具调用无效', -32602);
       if (Buffer.byteLength(JSON.stringify(rpc)) > MAX_RPC_BYTES) throw fail('调用参数过大', -32602);
+      if(rpc.params.name==='polaris_source_status' && wakeSupported && !pending.size &&
+         (preparing || (identity ? (missedPoll||!connected()||now()-lastCall>=CONNECTION_TTL)&&wakeEnabled() : !pageOpened&&wakeStore.get()))){
+        preparing??=prepareSource().finally(()=>{preparing=null;});
+        await preparing;
+        signal?.throwIfAborted();
+        if(closing)throw fail('连接已结束');
+      }
+      lastCall=now();
       if (missedPoll && pairingId && !connected() && !hasDispatched()) throw incompleteCall(true);
       if (!connected() && !pairingId) {
         const message = pageOpened ? '已有 Polaris 连接页。请保留原页，若页面提示，再点击“连接本机 Agent”。' :

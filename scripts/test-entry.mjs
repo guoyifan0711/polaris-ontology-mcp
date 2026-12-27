@@ -40,7 +40,7 @@ const dir = mkdtempSync(join(tmpdir(), 'polaris-entry-'));
 try {
   mkdirSync(join(dir, 'scripts'));
   copyFileSync(entry, join(dir, 'polaris.mjs'));
-  for (const file of ['session-relay.mjs','device-proof.mjs'])
+  for (const file of ['session-relay.mjs','device-proof.mjs','wake-setting.mjs'])
     copyFileSync(join(dirname(entry),'scripts',file),join(dir,'scripts',file));
   const git = (...args) => execFileSync('git',args,{cwd:dir,stdio:'pipe'});
   git('init','-b','main');
